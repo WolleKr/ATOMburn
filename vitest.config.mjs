@@ -8,7 +8,7 @@ export default defineConfig({
     exclude: ["tests/fixtures/**", "third_party/**"],
     reporters: ["default", "junit"],
     outputFile: {
-      junit: "artifacts/test-reports/sprint-16/current/junit.xml"
+      junit: "artifacts/test-reports/sprint-17/current/junit.xml"
     },
     environment: "node",
     environmentMatchGlobs: [["tests/ui/**", "jsdom"]],

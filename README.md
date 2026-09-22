@@ -6,8 +6,8 @@ Mintion LaserCam V2 -> USB -> ATOMSTACK X30 Pro**.
 
 The deliberate restriction to a GRBL laser is intended to make ATOMburn
 smaller, easier to understand, and more robust than a general-purpose
-LightBurn alternative. The current development version is ATOMburn 0.16.7
-(Sprint 16). It contains a launchable Electron app, the local `.atomburn`
+LightBurn alternative. The current development version is ATOMburn 0.17.0
+(Sprint 17). It contains a launchable Electron app, the local `.atomburn`
 project format, direct editing and import workflows, LaserCam TCP/MJPEG
 monitoring, direct USB diagnostics, material workflows, CAM preview/export,
 camera calibration, and guarded machine-control workflows.
@@ -36,8 +36,10 @@ run automatically and each require separate approval at the device.
 
 - Create, open, save, and save-as V3 `.atomburn` projects with legacy-version
   migration and recovery from backup or recovery copies.
-- Import SVG/SVGZ, DXF, LightBurn `.lbrn`/`.lbrn2`, PNG, JPEG, and BMP files,
-  while preserving layers and reporting unsupported or malformed content.
+- Import SVG/SVGZ, DXF, CDR, LightBurn `.lbrn`/`.lbrn2`, PNG, JPEG, and BMP
+  files, while preserving layers and reporting unsupported or malformed content.
+- Export visible artwork as millimetre SVG or DXF, or as a 1 mm-extruded ASCII
+  STL mesh for closed vector contours.
 - Edit a 400 × 400 mm canvas with rulers, coordinates, software-home display,
   and cursor-centred zoom from 100% to 1000%.
 - Select and multi-select objects, drag, resize, rotate, move with the keyboard,

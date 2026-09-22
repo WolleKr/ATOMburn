@@ -3,7 +3,7 @@ export type Language = "en" | "de";
 export const LANGUAGE_STORAGE_KEY = "atomburn-language";
 
 export type TranslationKey =
-  | "project" | "newProject" | "openProject" | "save" | "saveAs" | "import"
+  | "project" | "newProject" | "openProject" | "save" | "saveAs" | "import" | "exportSvg" | "exportDxf" | "exportStl"
   | "undo" | "redo" | "previewExport" | "arrange" | "machine" | "device"
   | "motion" | "camera" | "workspaceCamera" | "calibration"
   | "laserTools" | "materialTest" | "materialLibrary" | "intervalTest" | "focusTest" | "planned" | "settings"
@@ -16,12 +16,16 @@ export type TranslationKey =
   | "font" | "installedFonts" | "sizeMm" | "alignment" | "left" | "center" | "right" | "curveRadius"
   | "straightText" | "radiusClamped" | "rectangle" | "cornerRadius" | "radiusClampedShort"
   | "emptyProject" | "createOrOpen" | "selectedCount" | "delete" | "copy" | "paste" | "duplicate" | "zoom" | "canvasZoom"
-  | "editorActions" | "layerColors" | "newProjectNotSaved";
+  | "editorActions" | "layerColors" | "newProjectNotSaved"
+  | "trace" | "traceImage" | "traceMode" | "outlineTrace" | "transparencyTrace" | "sketchTrace"
+  | "cutoff" | "threshold" | "ignoreLessThan" | "optimize" | "smoothness" | "deleteImageAfterTrace"
+  | "tracePreview" | "traceNoPaths" | "traceBusy" | "traceApply" | "traceCancel";
+
 
 
 const translations: Record<Language, Record<TranslationKey, string>> = {
   en: {
-    project: "Project", newProject: "New project", openProject: "Open project", save: "Save", saveAs: "Save as", import: "Import",
+    project: "Project", newProject: "New project", openProject: "Open project", save: "Save", saveAs: "Save as", import: "Import", exportSvg: "Export SVG", exportDxf: "Export DXF", exportStl: "Export STL (1 mm)",
     undo: "Undo", redo: "Redo", previewExport: "Preview & export", arrange: "Arrange", machine: "Machine", device: "Device", motion: "Motion",
     camera: "Camera", workspaceCamera: "Workspace camera", calibration: "Calibration", laserTools: "Laser tools", materialTest: "Material test", materialLibrary: "Material library", intervalTest: "Interval test", focusTest: "Focus test", planned: "planned", settings: "Settings", language: "Language",
     systemDefault: "System default", english: "English", german: "German", about: "About", languageSystem: "Language follows your system by default.",
@@ -33,9 +37,10 @@ const translations: Record<Language, Record<TranslationKey, string>> = {
     font: "Font", installedFonts: "Showing fonts installed on this computer.", sizeMm: "Size mm", alignment: "Alignment", left: "Left", center: "Center", right: "Right", curveRadius: "Curve radius mm",
     straightText: "0 keeps the text straight; smaller radii are clamped to a valid arc.", radiusClamped: "Radius is clamped to half the shorter side.", rectangle: "Rectangle", cornerRadius: "Corner radius mm", radiusClampedShort: "Radius is clamped to half the shorter side.",
     emptyProject: "Empty project", createOrOpen: "Create a new project or open an existing file.", selectedCount: "selected", delete: "Delete", copy: "Copy", paste: "Paste", duplicate: "Duplicate", zoom: "Zoom", canvasZoom: "Canvas zoom", editorActions: "Editor actions", layerColors: "Layer colors", newProjectNotSaved: "New project · not saved",
+    trace: "Trace", traceImage: "Trace image", traceMode: "Trace mode", outlineTrace: "Outline", transparencyTrace: "Transparency", sketchTrace: "Sketch / adaptive", cutoff: "Cutoff", threshold: "Threshold", ignoreLessThan: "Ignore less than (px)", optimize: "Optimize", smoothness: "Smoothness", deleteImageAfterTrace: "Delete image after trace", tracePreview: "Preview", traceNoPaths: "No vector paths found. Adjust the trace settings.", traceBusy: "Tracing…", traceApply: "Apply trace", traceCancel: "Cancel",
   },
   de: {
-    project: "Projekt", newProject: "Neues Projekt", openProject: "Projekt öffnen", save: "Speichern", saveAs: "Speichern unter", import: "Importieren",
+    project: "Projekt", newProject: "Neues Projekt", openProject: "Projekt öffnen", save: "Speichern", saveAs: "Speichern unter", import: "Importieren", exportSvg: "SVG exportieren", exportDxf: "DXF exportieren", exportStl: "STL exportieren (1 mm)",
     undo: "Rückgängig", redo: "Wiederholen", previewExport: "Vorschau & Export", arrange: "Anordnen", machine: "Maschine", device: "Gerät", motion: "Bewegung",
     camera: "Kamera", workspaceCamera: "Arbeitsbereichskamera", calibration: "Kalibrierung", laserTools: "Laserwerkzeuge", materialTest: "Materialtest", materialLibrary: "Materialbibliothek", intervalTest: "Intervalltest", focusTest: "Fokustest", planned: "geplant", settings: "Einstellungen", language: "Sprache",
     systemDefault: "Systemstandard", english: "Englisch", german: "Deutsch", about: "Über", languageSystem: "Die Sprache folgt standardmäßig der Systemsprache.",
@@ -47,6 +52,7 @@ const translations: Record<Language, Record<TranslationKey, string>> = {
     font: "Schriftart", installedFonts: "Auf diesem Computer installierte Schriftarten.", sizeMm: "Größe mm", alignment: "Ausrichtung", left: "Links", center: "Zentriert", right: "Rechts", curveRadius: "Kurvenradius mm",
     straightText: "0 lässt den Text gerade; kleinere Radien werden auf einen gültigen Bogen begrenzt.", radiusClamped: "Der Radius wird auf die Hälfte der kürzeren Seite begrenzt.", rectangle: "Rechteck", cornerRadius: "Eckenradius mm", radiusClampedShort: "Der Radius wird auf die Hälfte der kürzeren Seite begrenzt.",
     emptyProject: "Leeres Projekt", createOrOpen: "Neues Projekt erstellen oder vorhandene Datei öffnen.", selectedCount: "ausgewählt", delete: "Löschen", copy: "Kopieren", paste: "Einfügen", duplicate: "Duplizieren", zoom: "Zoom", canvasZoom: "Canvas-Zoom", editorActions: "Editoraktionen", layerColors: "Ebenenfarben", newProjectNotSaved: "Neues Projekt · nicht gespeichert",
+    trace: "Nachzeichnen", traceImage: "Bild nachzeichnen", traceMode: "Nachzeichnungsmodus", outlineTrace: "Kontur", transparencyTrace: "Transparenz", sketchTrace: "Skizze / adaptiv", cutoff: "Untere Schwelle", threshold: "Obere Schwelle", ignoreLessThan: "Kleiner als ignorieren (px)", optimize: "Optimierung", smoothness: "Glättung", deleteImageAfterTrace: "Bild nach dem Nachzeichnen löschen", tracePreview: "Vorschau", traceNoPaths: "Keine Vektorkonturen gefunden. Passe die Einstellungen an.", traceBusy: "Nachzeichnen…", traceApply: "Nachzeichnen übernehmen", traceCancel: "Abbrechen",
   },
 };
 

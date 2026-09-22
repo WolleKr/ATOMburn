@@ -12,10 +12,10 @@ let browserLensCaptures: LensCalibrationCaptureSet | undefined;
 const browserFallback: AtomBurnBridge = {
   getAppInfo: async (): Promise<AppInfo> => ({
     name: "ATOMburn",
-    version: "0.16.7-dev",
+    version: "0.17.0-dev",
     platform: "Browser preview",
     architecture: "web",
-    sprint: 16
+    sprint: 17
   }),
   openRepository: async () => undefined,
   copyRepositoryLink: async () => navigator.clipboard?.writeText("https://github.com/WolleKr/ATOMburn"),
@@ -27,6 +27,8 @@ const browserFallback: AtomBurnBridge = {
   saveProject: async (project) => ({ status: "ok", project, fileName: `${project.name}.atomburn`, recoveredFrom: "primary" }),
   saveProjectAs: async (project) => ({ status: "ok", project, fileName: `${project.name}.atomburn`, recoveredFrom: "primary" }),
   importDocument: async () => ({ status: "cancelled" }),
+  exportArtwork: async (project, format) => ({ status: "ok", fileName: `${project.name}.${format}` }),
+  traceImage: async () => { throw new Error("Image tracing is unavailable in browser preview."); },
   openMaterialLibrary: async () => ({ status: "cancelled" }),
   saveMaterialLibrary: async (library:MaterialLibrary) => ({ status: "ok", library, fileName: `${library.name}.atomburn-materials` }),
   exportGcode: async (_code, suggestedName) => ({ status: "ok", fileName: `${suggestedName}.gc` }),

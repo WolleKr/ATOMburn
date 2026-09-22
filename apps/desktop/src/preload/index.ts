@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from "electron";
 import type { ProjectDocument } from "../domain/project.js";
+import type { ArtworkExportFormat } from "../exporters/export-document.js";
 import type { Calibration } from "../domain/camera-calibration.js";
 import type { LensCalibration } from "../domain/camera-lens-calibration.js";
 import type { LensCalibrationCaptureSet } from "../domain/camera-lens-capture.js";
@@ -7,6 +8,7 @@ import type { MachineAction } from "../machine/machine-controller.js";
 import type { AtomBurnBridge, CameraMarkApproval, CameraMarkSettings, CameraRequest, DiagnosticExportRequest, DiagnosticTarget, ErrorIssueDraft, GateCApproval, LocalDeviceProfile, MaterialTestApproval, MaterialTestSettings, MaterialLibraryActionResult, MotionSafetyAcknowledgement, SafetyAcknowledgement, SupervisedFillApproval, SupervisedRasterApproval } from "../shared/contracts.js";
 import type { MaterialLibrary } from "../domain/material-library.js";
 import type { LogEntry } from "../shared/logging.js";
+import type { ImageTraceRequest } from "../domain/image-trace.js";
 
 const bridge: AtomBurnBridge = Object.freeze({
   getAppInfo: () => ipcRenderer.invoke("app:get-info"),
@@ -20,6 +22,8 @@ const bridge: AtomBurnBridge = Object.freeze({
   saveProject: (project: ProjectDocument) => ipcRenderer.invoke("project:save", project),
   saveProjectAs: (project: ProjectDocument) => ipcRenderer.invoke("project:save-as", project),
   importDocument: () => ipcRenderer.invoke("project:import"),
+  exportArtwork: (project: ProjectDocument, format: ArtworkExportFormat) => ipcRenderer.invoke("artwork:export", project, format),
+  traceImage: (request: ImageTraceRequest) => ipcRenderer.invoke("trace:image", request),
   openMaterialLibrary: () => ipcRenderer.invoke("material-library:open") as Promise<MaterialLibraryActionResult>,
   saveMaterialLibrary: (library:MaterialLibrary,saveAs:boolean) => ipcRenderer.invoke("material-library:save",library,saveAs) as Promise<MaterialLibraryActionResult>,
   exportGcode: (code: string, suggestedName: string) => ipcRenderer.invoke("cam:export", code, suggestedName),

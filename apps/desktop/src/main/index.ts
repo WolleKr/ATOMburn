@@ -15,6 +15,9 @@ import type { LensCalibration } from "../domain/camera-lens-calibration.js";
 import type { LensCalibrationCaptureSet } from "../domain/camera-lens-capture.js";
 import { SessionRecoveryPolicy, type RecoveryFault } from "../domain/session-recovery.js";
 import { importDocument } from "../importers/import-document.js";
+import { exportDocument, type ArtworkExportFormat } from "../exporters/export-document.js";
+import { convertCdrToSvg } from "./cdr-importer.js";
+import { traceRasterImage } from "./image-trace.js";
 import { parseGeneratedGrbl } from "../cam/line-cam.js";
 import { JobGuard,type JobInputs,type JobTicket } from "../job/job-guard.js";
 import { FIRST_MARK_CODE } from "../job/first-mark-program.js";
@@ -151,7 +154,7 @@ ipcMain.handle("app:get-info", (): AppInfo => ({
   version: app.getVersion(),
   platform: process.platform === "win32" ? "Windows" : process.platform,
   architecture: process.arch,
-  sprint: 16
+  sprint: 17
 }));
 ipcMain.handle("app:list-system-fonts", (event): Promise<string[]> => { assertTrustedSender(event.sender.id); return listSystemFonts(); });
 const repositoryUrl = "https://github.com/WolleKr/ATOMburn";
@@ -228,17 +231,49 @@ ipcMain.handle("project:import", async (event): Promise<ImportActionResult> => {
   if (!isMainRenderer(event.sender.id) || !mainWindow) throw new Error("Untrusted IPC sender.");
   const saved = await preferences();
   const selection = await dialog.showOpenDialog(mainWindow, { defaultPath: await existingDirectory(saved.lastImportDirectory, app.getPath("documents")), properties: ["openFile"], filters: [
-    { name: "Supported artwork", extensions: ["svg", "svgz", "dxf", "lbrn", "lbrn2", "png", "jpg", "jpeg", "bmp"] },
-    { name: "Vector artwork", extensions: ["svg", "svgz", "dxf", "lbrn", "lbrn2"] },
+    { name: "Supported artwork", extensions: ["svg", "svgz", "dxf", "cdr", "lbrn", "lbrn2", "png", "jpg", "jpeg", "bmp"] },
+    { name: "Vector artwork", extensions: ["svg", "svgz", "dxf", "cdr", "lbrn", "lbrn2"] },
     { name: "Raster images", extensions: ["png", "jpg", "jpeg", "bmp"] }
   ] });
   if (selection.canceled || !selection.filePaths[0]) return { status: "cancelled" };
   try {
     const path = selection.filePaths[0];
-    const imported = await importDocument(basename(path), await readFile(path));
+    const extension = path.toLowerCase().split(".").pop() ?? "";
+    let imported: Awaited<ReturnType<typeof importDocument>>;
+    if (extension === "cdr") {
+      const converted = await importDocument(`${basename(path)}.svg`, await convertCdrToSvg(path));
+      imported = { ...converted, format: "cdr", sourceName: basename(path), diagnostics: [{ severity: "warning" as const, code: "CDR_NORMALIZED", message: "CDR was normalized through a local converter and then sanitized as SVG." }, ...converted.diagnostics] };
+    } else {
+      imported = await importDocument(basename(path), await readFile(path));
+    }
     await rememberDirectory("lastImportDirectory", path);
     return { status: "ok", imported, fileName: basename(path) };
   } catch (error) { return { status: "error", message: error instanceof Error ? error.message : "Import failed." }; }
+});
+
+const artworkExtensions: Record<ArtworkExportFormat, string> = { svg: "svg", dxf: "dxf", stl: "stl" };
+const artworkLabels: Record<ArtworkExportFormat, string> = { svg: "SVG artwork", dxf: "DXF artwork", stl: "STL mesh" };
+function artworkName(project: ProjectDocument): string { return project.name.replace(/[^a-zA-Z0-9äöüÄÖÜß _-]/g, "_").trim().slice(0, 100) || "artwork"; }
+function ensureArtworkExtension(path: string, format: ArtworkExportFormat): string { return path.toLowerCase().endsWith(`.${artworkExtensions[format]}`) ? path : `${path}.${artworkExtensions[format]}`; }
+
+ipcMain.handle("artwork:export", async (event, input: unknown, format: unknown): Promise<ExportActionResult> => {
+  if (!isMainRenderer(event.sender.id) || !mainWindow) throw new Error("Untrusted IPC sender.");
+  if (format !== "svg" && format !== "dxf" && format !== "stl") return { status: "error", message: "Unsupported artwork export format." };
+  try {
+    const project = parseProject(input);
+    const selected = await dialog.showSaveDialog(mainWindow, { title: `Export ${artworkLabels[format]}`, defaultPath: join(await existingDirectory((await preferences()).lastExportDirectory, app.getPath("documents")), `${artworkName(project)}.${artworkExtensions[format]}`), filters: [{ name: artworkLabels[format], extensions: [artworkExtensions[format]] }] });
+    if (selected.canceled || !selected.filePath) return { status: "cancelled" };
+    const exported = exportDocument(project, format);
+    const target = ensureArtworkExtension(selected.filePath, format);
+    await writeFile(target, exported.content, "utf8");
+    await rememberDirectory("lastExportDirectory", target);
+    return { status: "ok", fileName: basename(target), warnings: exported.warnings.length ? exported.warnings : undefined };
+  } catch (error) { return { status: "error", message: error instanceof Error ? error.message : "Artwork export failed." }; }
+});
+
+ipcMain.handle("trace:image", async (event, request: unknown) => {
+  assertTrustedSender(event.sender.id);
+  return traceRasterImage(request);
 });
 
 function materialLibraryName(name:string):string{return name.replace(/[^a-zA-Z0-9äöüÄÖÜß _-]/g,"_").trim().slice(0,100)||"material-library";}

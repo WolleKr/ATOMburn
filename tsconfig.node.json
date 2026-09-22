@@ -20,6 +20,7 @@
     "apps/desktop/src/machine/**/*.ts",
     "apps/desktop/src/connectivity/**/*.ts",
     "apps/desktop/src/importers/**/*.ts",
+    "apps/desktop/src/exporters/**/*.ts",
     "apps/desktop/src/cam/**/*.ts",
     "apps/desktop/src/job/**/*.ts",
     "apps/desktop/src/types/**/*.d.ts",

@@ -74,5 +74,6 @@ only. Their official repositories and license information are linked from
 | undici-types | 7.18.2 | MIT | https://undici.nodejs.org |
 | xml-naming | 0.3.0 | MIT | https://github.com/NaturalIntelligence/xml-naming#readme |
 | zod | 4.1.12 | MIT | https://zod.dev |
+| @visioncortex/vtracer | 1.0.0-alpha.4 | MIT OR Apache-2.0 | http://www.visioncortex.org/vtracer |
 
 <!-- END GENERATED DEPENDENCY TABLE -->

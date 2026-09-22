@@ -1,6 +1,6 @@
 {
   "name": "atomburn",
-  "version": "0.16.7",
+  "version": "0.17.0",
   "private": true,
   "description": "Community Windows laser workflow for ATOMSTACK X30 Pro via Mintion LaserCam V2 or diagnostic USB.",
   "main": "out/main/index.js",
@@ -70,6 +70,7 @@
   },
   "dependencies": {
     "@deluksic/opencv-calibration-wasm": "0.2.5",
+    "@visioncortex/vtracer": "1.0.0-alpha.4",
     "dxf-parser": "1.1.2",
     "fast-xml-parser": "5.10.1",
     "react": "19.2.8",

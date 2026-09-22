@@ -7,7 +7,7 @@ const tools: Array<{ name: IconName; label: string; tool?: DrawingTool }> = [
   { name: "rounded-rectangle", label: "Rounded rectangle", tool: "rounded-rectangle" },
   { name: "circle", label: "Ellipse", tool: "ellipse" },
   { name: "line", label: "Line", tool: "line" },
-  { name: "cut", label: "Cut path", tool: "cut" },
+  { name: "cut", label: "Trim Shapes", tool: "cut" },
   { name: "polygon", label: "Polygon", tool: "polygon" },
   { name: "text", label: "Text", tool: "text" },
   { name: "nodes", label: "Edit nodes", tool: "nodes" },
@@ -29,7 +29,7 @@ export function ToolRail({ activeTool = "select", onTool, onHome }: { activeTool
           type="button"
           aria-label={tool.label}
           aria-pressed={active}
-          title={tool.tool === "cut" ? "Click two anchors on the same vector to cut the path between them." : tool.label}
+          title={tool.tool === "cut" ? "Remove the hovered vector interval to the next intersection, or delete an unconnected shape." : tool.label}
           style={tool.tool === "cut" ? { cursor: "pointer", display: "grid" } : undefined}
           onClick={() => tool.tool && onTool?.(tool.tool)}
         ><Icon name={tool.name}/></button>;

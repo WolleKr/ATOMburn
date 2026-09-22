@@ -1,5 +1,7 @@
 import type { ProjectDocument } from "../domain/project.js";
 import type { ImportedDocument } from "../domain/import.js";
+import type { ArtworkExportFormat } from "../exporters/export-document.js";
+import type { ImageTraceRequest, ImageTraceResult } from "../domain/image-trace.js";
 import type { Calibration } from "../domain/camera-calibration.js";
 import type { LensCalibration } from "../domain/camera-lens-calibration.js";
 import type { LensCalibrationCaptureSet } from "../domain/camera-lens-capture.js";
@@ -34,7 +36,7 @@ export type ProjectActionResult =
   | { status: "error"; message: string }
   | { status: "ok"; project: ProjectDocument; fileName?: string; recoveredFrom?: "primary" | "recovery" | "backup" };
 export type ImportActionResult = { status: "cancelled" } | { status: "error"; message: string } | { status: "ok"; imported: ImportedDocument; fileName: string };
-export type ExportActionResult = { status: "cancelled" } | { status: "error"; message: string } | { status: "ok"; fileName: string };
+export type ExportActionResult = { status: "cancelled" } | { status: "error"; message: string } | { status: "ok"; fileName: string; warnings?: string[] };
 export type MaterialLibraryActionResult = { status: "cancelled" } | { status: "error"; message: string } | { status: "ok"; library: MaterialLibrary; fileName: string };
 export interface FirstMarkSummary {hash:string;totalLines:number;maxPowerPercent:20;speedMmPerMin:600;start:[30,35];end:[40,35];maxPower:number;laserMode:true;}
 export interface GateCApproval {testId:"H-LASER-02";phrase:string;physicallyPresent:boolean;workAreaClear:boolean;emergencyStopReady:boolean;otherControllersClosed:boolean;focused:boolean;materialConfirmed:boolean;ventilationOn:boolean;airAssistOn:boolean;targetFrameConfirmed:boolean;}
@@ -62,6 +64,8 @@ export interface AtomBurnBridge {
   saveProject: (project: ProjectDocument) => Promise<ProjectActionResult>;
   saveProjectAs: (project: ProjectDocument) => Promise<ProjectActionResult>;
   importDocument: () => Promise<ImportActionResult>;
+  exportArtwork: (project: ProjectDocument, format: ArtworkExportFormat) => Promise<ExportActionResult>;
+  traceImage: (request: ImageTraceRequest) => Promise<ImageTraceResult>;
   openMaterialLibrary: () => Promise<MaterialLibraryActionResult>;
   saveMaterialLibrary: (library: MaterialLibrary, saveAs: boolean) => Promise<MaterialLibraryActionResult>;
   exportGcode: (code: string, suggestedName: string) => Promise<ExportActionResult>;

@@ -83,7 +83,7 @@ function flattenSvgPath(data: string, diagnostics: ImportDiagnostic[]): Array<{p
   finish(); if(arcCount)diagnostics.push({severity:"warning",code:"SVG_ARC_APPROXIMATED",message:"SVG arcs were approximated by straight segments.",count:arcCount}); return paths;
 }
 
-function importSvg(bytes: Uint8Array, sourceName: string, compressed: boolean): ImportedDocument {
+export function importSvg(bytes: Uint8Array, sourceName: string, compressed: boolean): ImportedDocument {
   const raw = compressed ? gunzipSync(bytes) : Buffer.from(bytes);
   if (raw.byteLength > XML_LIMIT) throw new Error("SVG exceeds the 16 MiB import limit.");
   const text=raw.toString("utf8"); const diagnostics:ImportDiagnostic[]=[]; const root=parseXml(text); const svg=record(root.svg);

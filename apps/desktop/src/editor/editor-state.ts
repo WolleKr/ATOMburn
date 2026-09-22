@@ -1,8 +1,10 @@
 import { applyTransform, rasterTransform, type Transform } from "../domain/project-geometry.js";
 import type { ProjectDocument, ProjectObject } from "../domain/project.js";
 import type { ImportedDocument } from "../domain/import.js";
+import type { ImageTracePath } from "../domain/image-trace.js";
 import type { MaterialPreset } from "../domain/material-library.js";
 import { applyCutShapes, validateCutShapes } from "./cut-shapes.js";
+import { applyTrimPath } from "./trim-shapes.js";
 
 export interface EditorSnapshot { project: ProjectDocument; selectedIds: string[]; selectionOrder?: string[]; activeObjectId?: string; lastSelectedObjectId?: string; }
 export interface EditorHistory { past: EditorSnapshot[]; present: EditorSnapshot; future: EditorSnapshot[]; clipboard: ProjectObject[]; }
@@ -31,11 +33,12 @@ export type EditorCommand =
   | { type: "add-line" | "add-path"; xMm?: number; yMm?: number; lengthMm?: number; endXmm?:number; endYmm?:number }
   | { type: "add-cut-line"; startMm: [number, number]; endMm: [number, number] }
   | { type: "cut-path"; objectId: string; startIndex: number; endIndex: number }
-  | { type: "trim-path"; objectId: string; segmentIndex: number }
+  | { type: "trim-path"; objectId: string; segmentIndex: number; pointMm?: [number, number] }
   | { type: "cut-shapes" }
   | { type: "add-polygon"; pointsMm: Array<[number, number]> }
   | { type: "add-text"; xMm: number; yMm: number; text?: string; heightMm?: number }
   | { type: "add-raster"; name: string; widthMm: number; heightMm: number; mimeType: "image/png" | "image/jpeg" | "image/bmp"; dataBase64: string; xMm?: number; yMm?: number; dpi?: number }
+  | { type: "trace-raster"; sourceObjectId: string; paths: ImageTracePath[]; deleteSource: boolean }
   | { type: "update-text"; objectId: string; text: string; fontFamily: string; fontSizeMm: number; alignment: "left" | "center" | "right"; curveRadiusMm?: number }
   | { type: "curve-text"; objectId?: string; radiusMm: number }
   | { type: "move-node"; objectId: string; nodeIndex: number; pointMm: [number, number] }
@@ -213,6 +216,32 @@ function addRaster(snapshot: EditorSnapshot, command: Extract<EditorCommand, { t
   return addObject(snapshot, { id, name: name.trim().slice(0, 160), layerId: activeLayerId(snapshot), type: "raster", widthMm, heightMm, mimeType: command.mimeType, dataBase64, ...(dpi === undefined ? {} : { dpi }), transform: rasterTransform(xMm, yMm, heightMm) });
 }
 
+function traceRaster(snapshot: EditorSnapshot, command: Extract<EditorCommand, { type: "trace-raster" }>): EditorSnapshot {
+  const source = snapshot.project.objects.find((object) => object.id === command.sourceObjectId);
+  const layer = source ? snapshot.project.layers.find((candidate) => candidate.id === source.layerId) : undefined;
+  if (!source || source.type !== "raster" || source.locked || !layer || layer.locked || !command.paths.length) return snapshot;
+  if (command.paths.some((path) => path.pointsMm.length < 2 || path.pointsMm.length > 100_000 || path.pointsMm.some(([x, y]) => !Number.isFinite(x) || !Number.isFinite(y)))) return snapshot;
+  const used = new Set(snapshot.project.objects.map(({ id }) => id));
+  const groupId = nextObjectId(snapshot.project.objects, "trace-group");
+  const objects = command.paths.map((path, index) => {
+    let id = `trace-${index + 1}`;
+    let suffix = 1;
+    while (used.has(id)) id = `trace-${index + 1}-${++suffix}`;
+    used.add(id);
+    return { id, name: `Trace ${index + 1}`, layerId: source.layerId, type: "path" as const, closed: path.closed, pointsMm: path.pointsMm.map(([x, y]) => [x, y] as [number, number]), transform: [...source.transform] as Transform, groupId };
+  });
+  const sourceIds = command.deleteSource ? new Set([source.id]) : new Set<string>();
+  return {
+    project: {
+      ...snapshot.project,
+      objects: [...snapshot.project.objects.filter((object) => !sourceIds.has(object.id)), ...objects],
+      operations: snapshot.project.operations.map((operation) => ({ ...operation, objectIds: operation.objectIds.filter((id) => !sourceIds.has(id)) }))
+    },
+    selectedIds: objects.map(({ id }) => id),
+    selectionOrder: objects.map(({ id }) => id)
+  };
+}
+
 function curveText(snapshot: EditorSnapshot, objectId: string | undefined, radiusMm: number): EditorSnapshot {
   if (!Number.isFinite(radiusMm) || radiusMm < 0) return snapshot;
   const selected = new Set(objectId ? [objectId] : snapshot.selectedIds);
@@ -331,32 +360,6 @@ function cutPath(snapshot: EditorSnapshot, objectId: string, startIndex: number,
   return { project: { ...snapshot.project, objects, operations }, selectedIds: ids };
 }
 
-function trimPath(snapshot: EditorSnapshot, objectId: string, segmentIndex: number): EditorSnapshot {
-  const object = snapshot.project.objects.find(item => item.id === objectId);
-  if (!object || object.locked || (object.type !== "path" && object.type !== "rectangle") || !Number.isInteger(segmentIndex)) return snapshot;
-  const cuttable = object.type === "path" ? object : { ...object, type: "path" as const, closed: true, pointsMm: [[0, 0], [object.widthMm, 0], [object.widthMm, object.heightMm], [0, object.heightMm]] as Array<[number, number]> };
-  const pointCount = cuttable.pointsMm.length;
-  const segmentCount = cuttable.closed ? pointCount : pointCount - 1;
-  if (segmentIndex < 0 || segmentIndex >= segmentCount) return snapshot;
-  const parts = cuttable.closed
-    ? [[...cuttable.pointsMm.slice(segmentIndex + 1), ...cuttable.pointsMm.slice(0, segmentIndex + 1)]]
-    : [cuttable.pointsMm.slice(0, segmentIndex + 1), cuttable.pointsMm.slice(segmentIndex + 1)].filter(points => points.length >= 2);
-  if (!parts.length || parts.some(points => points.length < 2)) return snapshot;
-  const used = new Set(snapshot.project.objects.map(item => item.id));
-  const ids = parts.map((_, index) => {
-    if (index === 0) return object.id;
-    let suffix = 1, id = `${object.id}-trim-${suffix}`;
-    while (used.has(id)) id = `${object.id}-trim-${++suffix}`;
-    used.add(id);
-    return id;
-  });
-  const replacements = new Map([[object.id, ids]]);
-  const created = parts.map((points, index) => ({ ...cuttable, id: ids[index]!, name: `${cuttable.name} trim ${index + 1}`, closed: false, pointsMm: points, groupId: undefined }));
-  const objects = snapshot.project.objects.flatMap(item => item.id === object.id ? created : [item]);
-  const operations = snapshot.project.operations.map(operation => ({ ...operation, objectIds: operation.objectIds.flatMap(id => replacements.get(id) ?? [id]) }));
-  return { project: { ...snapshot.project, objects, operations }, selectedIds: ids };
-}
-
 function deleteSelected(snapshot: EditorSnapshot): EditorSnapshot {
   const deleted = new Set(snapshot.project.objects.filter(object=>snapshot.selectedIds.includes(object.id)&&!object.locked).map(({id})=>id));
   if (!deleted.size) return snapshot;
@@ -472,7 +475,7 @@ export function reduceEditor(history: EditorHistory, command: EditorCommand): Ed
   }
   if (command.type === "add-cut-line") return commit(history, addCutLine(history.present, command.startMm, command.endMm));
   if (command.type === "cut-path") return commit(history, cutPath(history.present, command.objectId, command.startIndex, command.endIndex));
-  if (command.type === "trim-path") return commit(history, trimPath(history.present, command.objectId, command.segmentIndex));
+  if (command.type === "trim-path") return commit(history, applyTrimPath(history.present, command.objectId, command.segmentIndex, command.pointMm));
   if (command.type === "cut-shapes") {
     const validation = validateCutShapes(history.present);
     if (!validation.valid) return history;
@@ -482,6 +485,7 @@ export function reduceEditor(history: EditorHistory, command: EditorCommand): Ed
   if(command.type==="add-polygon")return commit(history,addPolygon(history.present,command.pointsMm));
   if(command.type==="add-text")return commit(history,addTextPath(history.present,command.xMm,command.yMm,command.text,command.heightMm));
   if(command.type==="add-raster")return commit(history,addRaster(history.present,command));
+  if(command.type==="trace-raster")return commit(history,traceRaster(history.present,command));
   if(command.type==="curve-text")return commit(history,curveText(history.present,command.objectId,command.radiusMm));
   if(command.type==="update-text"){if(!command.text.trim()||!command.fontFamily.trim()||!Number.isFinite(command.fontSizeMm)||command.fontSizeMm<=0)return history;const radius=command.curveRadiusMm??0;if(!Number.isFinite(radius)||radius<0)return history;return commit(history,{...history.present,project:{...history.present.project,objects:history.present.project.objects.map(object=>object.id===command.objectId&&object.type==="text"?{...object,text:command.text,fontFamily:command.fontFamily,fontSizeMm:command.fontSizeMm,alignment:command.alignment,curveRadiusMm:radius===0?undefined:Math.max(radius,Math.max(command.fontSizeMm*.6,command.text.length*command.fontSizeMm*.62)/2+.01),name:`Text: ${command.text.slice(0,80)}`}:object)}});}
   if(command.type==="move-node")return commit(history,moveNode(history.present,command.objectId,command.nodeIndex,command.pointMm));

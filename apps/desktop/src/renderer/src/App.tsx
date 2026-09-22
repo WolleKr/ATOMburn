@@ -2,7 +2,8 @@ import { Component, lazy, Suspense, useCallback, useEffect, useState, type Error
 import { createEditorHistory, reduceEditor, selectionCenter, type EditorCommand, type EditorHistory } from "../../editor/editor-state";
 import type { AppInfo } from "../../shared/contracts";
 import type { ImportedDocument } from "../../domain/import";
-import { createProject, type ProjectDocument } from "../../domain/project";
+import type { ArtworkExportFormat } from "../../exporters/export-document";
+import { createProject, type ProjectDocument, type ProjectObject } from "../../domain/project";
 import type { MachineAction, MachineSnapshot } from "../../machine/machine-controller";
 import { AboutDialog } from "./components/AboutDialog";
 import { ArrangeMenu } from "./components/ArrangeMenu";
@@ -25,8 +26,9 @@ const MachinePanel = lazy(() => import("./components/MachinePanel").then(({ Mach
 const SupervisedFillDialog = lazy(() => import("./components/SupervisedFillDialog").then(({ SupervisedFillDialog }) => ({ default: SupervisedFillDialog })));
 const CameraCalibrationPanel = lazy(() => import("./components/CameraCalibrationPanel").then(({ CameraCalibrationPanel }) => ({ default: CameraCalibrationPanel })));
 const CameraMarkDialog = lazy(() => import("./components/CameraMarkDialog").then(({ CameraMarkDialog }) => ({ default: CameraMarkDialog })));
+const TraceImageDialog = lazy(() => import("./components/TraceImageDialog").then(({ TraceImageDialog }) => ({ default: TraceImageDialog })));
 
-const defaultInfo: AppInfo = { name: "ATOMburn", version: "0.16.7", platform: "Windows", architecture: "unknown", sprint: 16 };
+const defaultInfo: AppInfo = { name: "ATOMburn", version: "0.17.0", platform: "Windows", architecture: "unknown", sprint: 17 };
 const disconnectedMachine:MachineSnapshot={connected:false,state:"Unknown",transcript:[]};
 function loadSoftwareHome(){try{const stored=JSON.parse(localStorage.getItem("atomburn-software-home")??"") as {xMm?:unknown;yMm?:unknown};if(typeof stored.xMm==="number"&&typeof stored.yMm==="number"&&stored.xMm>=0&&stored.xMm<=400&&stored.yMm>=0&&stored.yMm<=400)return{xMm:stored.xMm,yMm:stored.yMm};}catch{/* use safe default */}return{xMm:0,yMm:0};}
 
@@ -58,6 +60,7 @@ export function App({ initialSplash }: { initialSplash?: "show" | "skip" }) {
   const [cameraCalibrationOpen, setCameraCalibrationOpen] = useState(false);
   const [cameraMarkOpen, setCameraMarkOpen] = useState(false);
   const [materialTestOpen, setMaterialTestOpen] = useState(false);
+  const [traceOpen, setTraceOpen] = useState(false);
   const [activeTool, setActiveTool] = useState<DrawingTool>("select");
   const [errorReport, setErrorReport] = useState<AppErrorReport>();
   const [machine, setMachine] = useState<MachineSnapshot>(disconnectedMachine);
@@ -65,6 +68,7 @@ export function App({ initialSplash }: { initialSplash?: "show" | "skip" }) {
   const [softwareHome, setSoftwareHome] = useState(loadSoftwareHome);
   const t = getTranslations(language);
   const project = editor.present.project;
+  const selectedRaster = editor.present.selectedIds.length === 1 ? project.objects.find((object): object is Extract<ProjectObject, { type: "raster" }> => object.id === editor.present.selectedIds[0] && object.type === "raster") : undefined;
   const dispatchEditor = useCallback((command: EditorCommand) => setEditor((current) => current ? reduceEditor(current, command) : current), []);
   const reportError = useCallback((operation: string, error: unknown) => {
     setErrorReport(previous => createErrorReport(operation, error, previous));
@@ -175,6 +179,15 @@ export function App({ initialSplash }: { initialSplash?: "show" | "skip" }) {
     } else if (result.status === "error") reportError("Import artwork", new Error(result.message));
     } catch (error) { reportError("Import artwork", error); }
   }, [dispatchEditor, editor, reportError]);
+  const handleArtworkExport = useCallback(async (format: ArtworkExportFormat) => {
+    if (!project) return;
+    try {
+      const result = await getBridge().exportArtwork(project, format);
+      if (result.status === "ok") {
+        setStatus(`${result.fileName}${result.warnings?.length ? ` · ${result.warnings.length} warning${result.warnings.length === 1 ? "" : "s"}` : ""}`);
+      } else if (result.status === "error") reportError(`Export ${format.toUpperCase()}`, new Error(result.message));
+    } catch (error) { reportError(`Export ${format.toUpperCase()}`, error); }
+  }, [project, reportError]);
   const handleMachineAction=useCallback(async(action:MachineAction)=>{
     if(action.type==="home"&&!machine.connected){
       reportError("Machine home",new Error("Laser is not connected. Connect the laser before homing."));
@@ -193,6 +206,9 @@ export function App({ initialSplash }: { initialSplash?: "show" | "skip" }) {
             <button type="button" disabled={!project} onClick={() => handleSave(false)}><Icon name="document"/>{t.save}</button>
             <button type="button" disabled={!project} onClick={() => handleSave(true)}><Icon name="document"/>{t.saveAs}</button>
             <button type="button" disabled={!project} onClick={() => void handleImport()}><Icon name="open"/>{t.import}</button>
+            <button type="button" disabled={!project} onClick={() => void handleArtworkExport("svg")}><Icon name="document"/>{t.exportSvg}</button>
+            <button type="button" disabled={!project} onClick={() => void handleArtworkExport("dxf")}><Icon name="document"/>{t.exportDxf}</button>
+            <button type="button" disabled={!project} onClick={() => void handleArtworkExport("stl")}><Icon name="document"/>{t.exportStl}</button>
           </div></details>
           <button type="button" aria-label={t.undo} title={`${t.undo} (Ctrl+Z)`} disabled={!editor.past.length} onClick={() => dispatchEditor({ type: "undo" })}><Icon name="undo"/>{t.undo}</button>
           <button type="button" aria-label={t.redo} title={`${t.redo} (Ctrl+Y)`} disabled={!editor.future.length} onClick={() => dispatchEditor({ type: "redo" })}><Icon name="redo"/>{t.redo}</button>
@@ -200,7 +216,7 @@ export function App({ initialSplash }: { initialSplash?: "show" | "skip" }) {
           <ArrangeMenu label={t.arrange} editor={editor} onCommand={dispatchEditor} canMoveLaser={Boolean(editor&&machine.connected&&machine.state==="Idle"&&selectionCenter(editor.present))} onMoveLaser={()=>{if(!editor)return;const center=selectionCenter(editor.present);if(center)void handleMachineAction({type:"move-to",x:center.x,y:center.y,feed:1000});}}/>
           <details className="nav-menu"><summary>{t.machine}</summary><div><button type="button" onClick={() => setConnectivityOpen(true)}>{t.device}</button><button type="button" onClick={() => setMachineOpen(true)}>{t.motion}</button></div></details>
           <details className="nav-menu"><summary>{t.camera}</summary><div><button type="button" onClick={() => setActiveInspector("camera")}>{t.workspaceCamera}</button><button type="button" onClick={() => setCameraCalibrationOpen(true)}>{t.calibration}</button></div></details>
-          <details className="nav-menu"><summary>{t.laserTools}</summary><div><button type="button" onClick={() => setMaterialTestOpen(true)}>{t.materialTest}</button><button type="button" disabled>{t.intervalTest} · {t.planned}</button><button type="button" disabled>{t.focusTest} · {t.planned}</button></div></details>
+          <details className="nav-menu"><summary>{t.laserTools}</summary><div><button type="button" disabled={!selectedRaster} onClick={() => setTraceOpen(true)}>{t.trace}</button><button type="button" onClick={() => setMaterialTestOpen(true)}>{t.materialTest}</button><button type="button" disabled>{t.intervalTest} · {t.planned}</button><button type="button" disabled>{t.focusTest} · {t.planned}</button></div></details>
           <details className="nav-menu settings-menu"><summary>{t.settings}</summary><div>
             <label className="language-menu-item"><span>{t.language}</span><select aria-label={t.language} value={language} onChange={(event) => setLanguage(event.target.value as Language)}><option value="en">{t.english}</option><option value="de">{t.german}</option></select></label>
             <small>{t.languageSystem}</small>
@@ -221,6 +237,7 @@ export function App({ initialSplash }: { initialSplash?: "show" | "skip" }) {
         {cameraCalibrationOpen ? <CameraCalibrationPanel onClose={() => setCameraCalibrationOpen(false)} onOpenCameraMark={() => { setCameraCalibrationOpen(false); setCameraMarkOpen(true); }} /> : null}
         {cameraMarkOpen ? <CameraMarkDialog onClose={() => { setCameraMarkOpen(false); setCameraCalibrationOpen(true); }} /> : null}
         {materialTestOpen ? <MaterialTestDialog onClose={() => setMaterialTestOpen(false)} onCommand={dispatchEditor} /> : null}
+        {traceOpen && selectedRaster ? <TraceImageDialog raster={selectedRaster} onClose={() => setTraceOpen(false)} onApply={(paths, deleteSource) => { dispatchEditor({ type: "trace-raster", sourceObjectId: selectedRaster.id, paths, deleteSource }); setTraceOpen(false); setStatus(`${paths.length} traced vector paths created`); }} t={t} /> : null}
       </Suspense>
       <Splash visible={splashVisible}/>
     </div>
