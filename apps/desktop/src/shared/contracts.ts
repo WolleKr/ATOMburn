@@ -36,6 +36,7 @@ export type ProjectActionResult =
   | { status: "cancelled" }
   | { status: "error"; message: string }
   | { status: "ok"; project: ProjectDocument; fileName?: string; recoveredFrom?: "primary" | "recovery" | "backup" };
+export type ProjectSaveResult = ProjectActionResult | { status: "exported"; fileName: string; warnings?: string[] };
 export type ImportActionResult = { status: "cancelled" } | { status: "error"; message: string } | { status: "ok"; imported: ImportedDocument; fileName: string };
 export type ExportActionResult = { status: "cancelled" } | { status: "error"; message: string } | { status: "ok"; fileName: string; warnings?: string[] };
 export type MaterialLibraryActionResult = { status: "cancelled" } | { status: "error"; message: string } | { status: "ok"; library: MaterialLibrary; fileName: string };
@@ -49,8 +50,10 @@ export interface AtomBurnBridge {
   writeLog: (entry: LogEntry) => Promise<void>;
   createProject: (name?: string) => Promise<ProjectDocument>;
   openProject: (file?: File) => Promise<ProjectActionResult>;
-  saveProject: (project: ProjectDocument) => Promise<ProjectActionResult>;
-  saveProjectAs: (project: ProjectDocument) => Promise<ProjectActionResult>;
+  saveProject: (project: ProjectDocument) => Promise<ProjectSaveResult>;
+  saveProjectAs: (project: ProjectDocument) => Promise<ProjectSaveResult>;
+  loadWorkspaceDraft?: () => Promise<ProjectDocument | undefined>;
+  saveWorkspaceDraft?: (project?: ProjectDocument) => Promise<void>;
   importDocument: (file?: File) => Promise<ImportActionResult>;
   exportArtwork: (project: ProjectDocument, format: ArtworkExportFormat) => Promise<ExportActionResult>;
   traceImage: (request: ImageTraceRequest) => Promise<ImageTraceResult>;

@@ -189,6 +189,10 @@
 
 /* Editor viewport: zoom enlarges the SVG without changing millimetre geometry. */
 .work-area { overflow: auto; }
+.fatal-error__actions { display:flex; flex-wrap:wrap; justify-content:center; gap:10px; }
+.fatal-error__actions button { padding:9px 14px; cursor:pointer; border:1px solid #3c5967; border-radius:4px; background:#192b35; }
+.fatal-error__actions button:first-child { background:#24566a; border-color:var(--cyan); }
+.fatal-error__actions button:focus-visible { outline:2px solid var(--cyan); outline-offset:3px; }
 .canvas-file-drop {
   position: absolute;
   inset: 36px 14px 14px 36px;
@@ -238,8 +242,16 @@
 .axis-label--y { right:auto; bottom:20px; top:auto; left:5px; writing-mode:horizontal-tb; }
 .coordinate-tick--x { top:7px; transform:translateX(-50%); }.coordinate-tick--y { left:8px; transform:translateY(-50%); }
 .selection-overlay>rect { fill:none; stroke:#fff; stroke-width:1; stroke-dasharray:3 2; vector-effect:non-scaling-stroke; pointer-events:none; }
-.resize-handle,.rotate-handle,.node-handle { fill:#fff; stroke:#0b1116; stroke-width:1; vector-effect:non-scaling-stroke; cursor:nwse-resize; }
-.rotate-handle { fill:var(--laser); cursor:grab; }.node-handle { fill:var(--cyan); cursor:move; }
+.resize-handle,.node-handle { fill:#fff; stroke:transparent; stroke-width:8; vector-effect:non-scaling-stroke; cursor:nwse-resize; }
+.resize-handle[data-handle="n"],.resize-handle[data-handle="s"] { cursor:ns-resize; }
+.resize-handle[data-handle="e"],.resize-handle[data-handle="w"] { cursor:ew-resize; }
+.resize-handle[data-handle="ne"],.resize-handle[data-handle="sw"] { cursor:nesw-resize; }
+.node-handle { fill:var(--cyan); cursor:move; }
+.rotate-handle { cursor:grab; }
+.rotate-handle__hit { fill:transparent; }
+.rotate-handle path { fill:none; stroke:var(--cyan); stroke-width:1.75; stroke-linecap:round; stroke-linejoin:round; pointer-events:none; }
+.rotate-handle:hover path { stroke:#eefaff; }
+.document-canvas--dragging .rotate-handle { cursor:grabbing; }
 .gesture-preview { fill:rgba(104,197,232,.12); stroke:var(--cyan); stroke-width:1; stroke-dasharray:3 2; vector-effect:non-scaling-stroke; pointer-events:none; }
 .canvas-toolbar { bottom:43px; max-width:calc(100% - 56px); overflow-x:auto; }
 .layer-palette { position:absolute; z-index:6; right:0; bottom:0; left:0; display:flex; min-width:0; height:31px; align-items:center; gap:3px; overflow-x:auto; padding:4px 5px; border-top:1px solid #34414b; background:rgba(12,19,24,.98); box-shadow:0 -5px 18px rgba(0,0,0,.24); scrollbar-width:thin; }

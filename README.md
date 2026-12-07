@@ -12,7 +12,8 @@ open [ATOMburn-Test.cmd](ATOMburn-Test.cmd) and choose **2** to build and start
 the production app locally. Options **3** and **4** run offline checks.
 
 1. ATOMburn attempts to connect to the configured LaserCam when the desktop
-   app opens. The laser controls show the GRBL state. Use **Connect laser**
+   app opens and retries while waiting for the laser's first connection.
+   The laser controls show the GRBL state. Use **Connect laser**
    to retry if needed, or **Device** to review connection settings.
 2. Drag an SVG from Windows Explorer onto the work area or choose
    **Project → Import**. The import keeps existing layers and adds a vector
@@ -38,6 +39,12 @@ or fill operation from the **Layers** panel.
 
 ### Projects, imports, and editing
 
+- Choose the file type under **Project → Save as**. Use `.atomburn` for the
+  complete project, SVG for artwork, LBRN2 for LightBurn vectors and line or
+  fill settings, DXF for CAD, or STL for closed contours as a 3D mesh.
+  LBRN2 export reports any raster or text objects it omits. Convert these
+  objects to paths to include them. Saving an export keeps the current
+  ATOMburn project and its save location.
 - Drag one file from Windows Explorer onto the grid. An `.atomburn` file
   opens as a project and keeps its saved coordinates. If the current project
   has unsaved changes, ATOMburn asks before replacing it.
@@ -46,6 +53,8 @@ or fill operation from the **Layers** panel.
   inside the grid. Larger artwork can extend beyond the work area.
 - Create, open, save, and save-as V3 `.atomburn` projects with legacy-version
   migration and recovery from backup or recovery copies.
+- Unsaved workspace edits are backed up locally and restored on the next
+  startup. Save the restored workspace as an ATOMburn project to keep it.
 - Import SVG/SVGZ, DXF, CDR, LightBurn `.lbrn`/`.lbrn2`, PNG, JPEG, and BMP
   files, while preserving layers and reporting unsupported or malformed content.
 - Trace raster outlines, transparency, or sketches with a live contour preview

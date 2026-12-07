@@ -22,6 +22,8 @@ export type TranslationKey =
   | "straightText" | "radiusClamped" | "rectangle" | "cornerRadius" | "radiusClampedShort"
   | "emptyProject" | "createOrOpen" | "selectedCount" | "delete" | "copy" | "paste" | "duplicate" | "zoom" | "canvasZoom"
   | "editorActions" | "layerColors" | "newProjectNotSaved"
+  | "rotateSelection" | "dialogError"
+  | "workspaceError" | "workspaceRecoveryHint" | "workspaceReload" | "workspaceOpenBlank" | "workspaceRecovered" | "workspaceBackupFailed" | "replaceProject"
   | "trace" | "traceImage" | "traceMode" | "outlineTrace" | "transparencyTrace" | "sketchTrace"
   | "cutoff" | "threshold" | "ignoreLessThan" | "optimize" | "smoothness" | "deleteImageAfterTrace"
   | "tracePreview" | "traceNoPaths" | "traceBusy" | "traceApply" | "traceCancel"
@@ -54,6 +56,13 @@ const translations: Record<Language, Record<TranslationKey, string>> = {
     trace: "Trace", traceImage: "Trace image", traceMode: "Trace mode", outlineTrace: "Outline", transparencyTrace: "Transparency", sketchTrace: "Sketch / adaptive", cutoff: "Cutoff", threshold: "Threshold", ignoreLessThan: "Ignore less than (px)", optimize: "Optimize", smoothness: "Smoothness", deleteImageAfterTrace: "Delete image after trace", tracePreview: "Preview", traceNoPaths: "No vector paths found. Adjust the trace settings.", traceBusy: "Tracing…", traceApply: "Apply trace", traceCancel: "Cancel",
     tracePaths: "paths", traceFadeImage: "Fade image", traceShowPoints: "Show points", traceClearBoundary: "Clear selection", traceApplied: "Vector paths created",
     dropFileOnCanvas: "Drop a file on the canvas", dropOneFile: "Drop one file at a time.", dropUnsupportedFile: "Choose an ATOMburn project, an SVG, or another supported artwork file.", dropReplaceProject: "Discard unsaved changes and open the dropped project?",
+    rotateSelection: "Rotate selection", dialogError: "Open dialog",
+    workspaceError: "The workspace stopped responding",
+    workspaceRecoveryHint: "Reload the workspace to open the last automatically backed-up changes.",
+    workspaceReload: "Reload workspace", workspaceOpenBlank: "Open a blank workspace",
+    workspaceRecovered: "Unsaved workspace restored. Save it as an ATOMburn project.",
+    workspaceBackupFailed: "Automatic workspace backup failed. Save the project manually.",
+    replaceProject: "Discard unsaved changes and switch projects?",
   },
   de: {
     deleteLayer: "Ebene samt Objekten löschen",
@@ -78,6 +87,13 @@ const translations: Record<Language, Record<TranslationKey, string>> = {
     trace: "Nachzeichnen", traceImage: "Bild nachzeichnen", traceMode: "Nachzeichnungsmodus", outlineTrace: "Kontur", transparencyTrace: "Transparenz", sketchTrace: "Skizze / adaptiv", cutoff: "Untere Schwelle", threshold: "Obere Schwelle", ignoreLessThan: "Kleiner als ignorieren (px)", optimize: "Optimierung", smoothness: "Glättung", deleteImageAfterTrace: "Bild nach dem Nachzeichnen löschen", tracePreview: "Vorschau", traceNoPaths: "Keine Vektorkonturen gefunden. Passe die Einstellungen an.", traceBusy: "Nachzeichnen…", traceApply: "Nachzeichnen übernehmen", traceCancel: "Abbrechen",
     tracePaths: "Pfade", traceFadeImage: "Bild abdunkeln", traceShowPoints: "Knoten anzeigen", traceClearBoundary: "Ausschnitt zurücksetzen", traceApplied: "Vektorpfade erstellt",
     dropFileOnCanvas: "Datei auf der Arbeitsfläche ablegen", dropOneFile: "Bitte jeweils eine Datei ablegen.", dropUnsupportedFile: "Wähle ein ATOMburn-Projekt, eine SVG oder eine andere unterstützte Grafikdatei.", dropReplaceProject: "Ungespeicherte Änderungen verwerfen und das abgelegte Projekt öffnen?",
+    rotateSelection: "Auswahl drehen", dialogError: "Dialog öffnen",
+    workspaceError: "Die Arbeitsfläche ist abgestürzt",
+    workspaceRecoveryHint: "Lade die Arbeitsfläche neu, um den letzten automatisch gesicherten Stand zu öffnen.",
+    workspaceReload: "Arbeitsfläche neu laden", workspaceOpenBlank: "Leere Arbeitsfläche öffnen",
+    workspaceRecovered: "Ungespeicherter Arbeitsstand wiederhergestellt. Speichere ihn als ATOMburn-Projekt.",
+    workspaceBackupFailed: "Automatische Sicherung fehlgeschlagen. Speichere das Projekt manuell.",
+    replaceProject: "Ungespeicherte Änderungen verwerfen und das Projekt wechseln?",
   },
 };
 

@@ -40,7 +40,10 @@ test("loads an SVG, connects, frames the job and sends the configured project", 
         },
         listSystemFonts: async () => [],
         getMachineSnapshot: async () => snapshot,
-        connectMachine: async () => (snapshot = { ...snapshot, connected: true, state: "Idle" }),
+        connectMachine: async () => {
+          if (snapshot.fault) throw new Error("Error invoking remote method 'machine:connect': Error: Keine GRBL-Statusantwort.");
+          return (snapshot = { ...snapshot, connected: true, state: "Idle" });
+        },
         machineAction: async () => (snapshot = { ...snapshot, homed: true }),
         importDocument: async () => ({
           status: "ok", fileName: "motiv.svg",
@@ -115,7 +118,10 @@ test("loads an SVG, connects, frames the job and sends the configured project", 
   await page.getByRole("button", { name: "Rückgängig", exact: true }).click();
   await expect(shape).toHaveAttribute("transform", originalTransform!);
   for (const distance of [-12, 12]) {
-    const handle = (await page.locator('.resize-handle[data-handle="e"]').boundingBox())!;
+    const eastHandle = page.locator('.resize-handle[data-handle="e"]');
+    const handle = (await eastHandle.boundingBox())!;
+    const visibleWidth = await eastHandle.evaluate((circle: SVGCircleElement) => circle.getBBox().width * circle.getScreenCTM()!.a);
+    expect(visibleWidth).toBeLessThan(6.5);
     const handleX = handle.x + handle.width / 2;
     const handleY = handle.y + handle.height / 2;
     await page.mouse.move(handleX, handleY);
@@ -131,6 +137,24 @@ test("loads an SVG, connects, frames the job and sends the configured project", 
     await page.getByRole("button", { name: "Rückgängig", exact: true }).click();
     await expect(shape).toHaveAttribute("transform", originalTransform!);
   }
+
+  const rotate = (await page.locator(".rotate-handle__hit").boundingBox())!;
+  const rotateX = rotate.x + rotate.width / 2;
+  const rotateY = rotate.y + rotate.height / 2;
+  expect(rotateX).toBeGreaterThan(shapeBox.x + shapeBox.width);
+  expect(rotateY).toBeLessThan(shapeBox.y);
+  await page.mouse.move(rotateX, rotateY);
+  await page.mouse.down();
+  await page.mouse.move(x - (rotateY - y), y + (rotateX - x), { steps: 6 });
+  await expect(shape).not.toHaveAttribute("transform", originalTransform!);
+  await expect(page.locator(".selection-overlay")).toHaveAttribute("transform", /^rotate\(/);
+  await expect(page.locator(".gesture-preview")).toHaveCount(0);
+  const rotatedTransform = await shape.getAttribute("transform");
+  await page.mouse.up();
+  await expect(shape).toHaveAttribute("transform", rotatedTransform!);
+  await page.getByRole("button", { name: "Rückgängig", exact: true }).click();
+  await expect(shape).toHaveAttribute("transform", originalTransform!);
+
   const panel = page.getByRole("region", { name: "ATOMSTACK laser" });
   const start = panel.getByRole("button", { name: "Laser starten" });
   const frame = panel.getByRole("button", { name: "Rahmen", exact: true });
@@ -157,6 +181,12 @@ test("loads an SVG, connects, frames the job and sends the configured project", 
   });
   await expect(start).toBeDisabled();
   await expect(start).toHaveAccessibleDescription(/TCP bridge disconnected/);
+  await panel.getByRole("button", { name: "Laser verbinden" }).click();
+  const connectionDialog = page.getByRole("dialog", { name: "Laserverbindung" });
+  await expect(connectionDialog.getByRole("alert")).toHaveText("TCP bridge disconnected.");
+  await connectionDialog.getByRole("button", { name: "Laser verbinden" }).click();
+  await expect(connectionDialog.getByRole("alert")).toHaveText("Keine GRBL-Statusantwort.");
+  await connectionDialog.getByRole("button", { name: "Schließen" }).click();
   await page.getByRole("button", { name: "Layer 1 Ebene samt Objekten löschen", exact: true }).click();
   await expect(page.getByRole("textbox", { name: "Motiv Leistung" })).toHaveValue("23");
   await page.getByRole("button", { name: "Motiv Ebene samt Objekten löschen", exact: true }).click();

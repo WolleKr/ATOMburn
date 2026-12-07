@@ -7,14 +7,15 @@ import { applyCutShapes, validateCutShapes } from "./cut-shapes.js";
 import { applyTrimPath } from "./trim-shapes.js";
 
 export interface EditorSnapshot { project: ProjectDocument; selectedIds: string[]; selectionOrder?: string[]; activeObjectId?: string; lastSelectedObjectId?: string; }
-export interface EditorHistory { past: EditorSnapshot[]; present: EditorSnapshot; future: EditorSnapshot[]; clipboard: ProjectObject[]; }
+interface ClipboardObject { object: ProjectObject; operationIds: string[]; }
+export interface EditorHistory { past: EditorSnapshot[]; present: EditorSnapshot; future: EditorSnapshot[]; clipboard: ClipboardObject[]; }
 export type EditorCommand =
   | { type: "select"; id: string; additive?: boolean }
   | { type: "select-many"; ids: string[]; additive?: boolean }
   | { type: "clear-selection" }
   | { type: "translate"; dxMm: number; dyMm: number }
   | { type: "scale"; scaleX: number; scaleY: number }
-  | { type: "rotate"; degrees: number }
+  | { type: "rotate"; degrees: number; center?: { x: number; y: number } }
   | { type: "mirror"; axis: "x" | "y" }
   | { type: "align"; alignment: "left" | "center-x" | "right" | "top" | "center-y" | "bottom" }
   | { type: "distribute"; axis: "x" | "y" }
@@ -99,6 +100,16 @@ export function selectionCenter(snapshot:EditorSnapshot):{x:number;y:number}|und
 
 export function scaleSelected(snapshot: EditorSnapshot, scaleX: number, scaleY: number): EditorSnapshot {
   return transformSelected(snapshot, aroundSelection(snapshot, [scaleX, 0, 0, scaleY, 0, 0]));
+}
+
+export function rotateSelected(snapshot: EditorSnapshot, degrees: number, center?: { x: number; y: number }): EditorSnapshot {
+  const radians = degrees * Math.PI / 180;
+  const cos = Math.cos(radians);
+  const sin = Math.sin(radians);
+  const rotation: Transform = [cos, sin, -sin, cos, 0, 0];
+  if (!center) return transformSelected(snapshot, aroundSelection(snapshot, rotation));
+  const { x, y } = center;
+  return transformSelected(snapshot, [cos, sin, -sin, cos, x - cos * x + sin * y, y - sin * x - cos * y]);
 }
 
 function aroundSelection(snapshot: EditorSnapshot, delta: Transform): Transform {
@@ -385,17 +396,45 @@ function deleteSelected(snapshot: EditorSnapshot): EditorSnapshot {
   };
 }
 
-function paste(snapshot: EditorSnapshot, clipboard: ProjectObject[]): EditorSnapshot {
+function paste(snapshot: EditorSnapshot, clipboard: ClipboardObject[]): EditorSnapshot {
   if (!clipboard.length) return snapshot;
   const existing = new Set(snapshot.project.objects.map(({ id }) => id));
-  const copies = clipboard.map((object) => {
-    let id = `${object.id}-copy`;
+  const layers = new Set(snapshot.project.layers.map(({ id }) => id));
+  const fallbackLayer = activeLayerId(snapshot);
+  const groups = new Set(snapshot.project.objects.map(({ groupId }) => groupId));
+  const newGroups = new Map<string, string>();
+  const operationAdditions = new Map<string, string[]>();
+  let groupIndex = 0;
+  const copies = clipboard.map(({ object, operationIds }) => {
+    const stem = `${object.id.slice(0, 60)}-copy`;
+    let id = stem;
     let suffix = 1;
-    while (existing.has(id)) id = `${object.id}-copy-${++suffix}`;
+    while (existing.has(id)) id = `${stem}-${++suffix}`;
     existing.add(id);
-    return { ...object, id, name: `${object.name} copy`, transform: multiply([1, 0, 0, 1, 5, 5], object.transform) };
+    if (object.groupId && !newGroups.has(object.groupId)) {
+      let groupId = `group-copy-${++groupIndex}`;
+      while (groups.has(groupId)) groupId = `group-copy-${++groupIndex}`;
+      groups.add(groupId);
+      newGroups.set(object.groupId, groupId);
+    }
+    const layerId = layers.has(object.layerId) ? object.layerId : fallbackLayer;
+    for (const operationId of layerId === object.layerId ? operationIds : []) {
+      const additions = operationAdditions.get(operationId) ?? [];
+      additions.push(id);
+      operationAdditions.set(operationId, additions);
+    }
+    return {
+      ...object, id, layerId,
+      groupId: object.groupId ? newGroups.get(object.groupId) : undefined,
+      name: `${object.name.slice(0, 155)} copy`,
+      transform: multiply([1, 0, 0, 1, 5, 5], object.transform)
+    };
   });
-  return { project: { ...snapshot.project, objects: [...snapshot.project.objects, ...copies] }, selectedIds: copies.map(({ id }) => id) };
+  const operations = snapshot.project.operations.map(operation => {
+    const additions = operationAdditions.get(operation.id);
+    return additions ? { ...operation, objectIds: [...operation.objectIds, ...additions] } : operation;
+  });
+  return withSelection({ ...snapshot, project: { ...snapshot.project, objects: [...snapshot.project.objects, ...copies], operations } }, copies.map(({ id }) => id));
 }
 
 function duplicate(snapshot: EditorSnapshot): EditorSnapshot {
@@ -550,7 +589,19 @@ export function reduceEditor(history: EditorHistory, command: EditorCommand): Ed
   if (command.type === "delete") return commit(history, deleteSelected(history.present));
   if (command.type === "copy") {
     const selected = new Set(history.present.selectedIds);
-    const clipboard = history.present.project.objects.filter(({ id }) => selected.has(id)).map((object) => ({ ...object, transform: [...object.transform] as Transform, ...(object.type === "path" ? { pointsMm: object.pointsMm.map(([x, y]) => [x, y] as [number, number]) } : {}) }));
+    const operationIdsByObject = new Map<string, string[]>();
+    for (const operation of history.present.project.operations) {
+      for (const id of operation.objectIds) {
+        if (!selected.has(id)) continue;
+        const operationIds = operationIdsByObject.get(id) ?? [];
+        operationIds.push(operation.id);
+        operationIdsByObject.set(id, operationIds);
+      }
+    }
+    const clipboard = history.present.project.objects.filter(({ id }) => selected.has(id)).map(object => ({
+      object: structuredClone(object),
+      operationIds: operationIdsByObject.get(object.id) ?? []
+    }));
     return clipboard.length ? { ...history, clipboard } : history;
   }
   if (command.type === "paste") return commit(history, paste(history.present, history.clipboard));
@@ -652,8 +703,7 @@ export function reduceEditor(history: EditorHistory, command: EditorCommand): Ed
   }
   if (command.type === "rotate") {
     if (!Number.isFinite(command.degrees)) return history;
-    const radians = command.degrees * Math.PI / 180;
-    return commit(history, transformSelected(history.present, aroundSelection(history.present,[Math.cos(radians), Math.sin(radians), -Math.sin(radians), Math.cos(radians), 0, 0])));
+    return commit(history, rotateSelected(history.present, command.degrees, command.center));
   }
   if (command.type === "mirror") return commit(history, transformSelected(history.present, aroundSelection(history.present,command.axis === "x" ? [-1, 0, 0, 1, 0, 0] : [1, 0, 0, -1, 0, 0])));
   if(command.type==="align"||command.type==="distribute")return commit(history,arrangeSelected(history.present,command));

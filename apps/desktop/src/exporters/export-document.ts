@@ -1,6 +1,11 @@
 import { applyTransform, type ProjectDocument, type ProjectObject, type Transform } from "../domain/project.js";
 
-export type ArtworkExportFormat = "svg" | "dxf" | "stl";
+export const ARTWORK_EXPORT_FORMATS = ["svg", "lbrn2", "dxf", "stl"] as const;
+export type ArtworkExportFormat = typeof ARTWORK_EXPORT_FORMATS[number];
+
+export function isArtworkExportFormat(value: unknown): value is ArtworkExportFormat {
+  return ARTWORK_EXPORT_FORMATS.some(format => value === format);
+}
 
 export interface ArtworkExportOptions {
   /** STL extrusion height in millimetres. SVG and DXF ignore this value. */
@@ -154,6 +159,83 @@ function exportDxf(project: ProjectDocument): ArtworkExportResult {
   return { format: "dxf", content: lines.join("\n"), warnings };
 }
 
+function exportLightBurn(project: ProjectDocument): ArtworkExportResult {
+  const warnings: string[] = [];
+  const layers = new Map(project.layers.map(layer => [layer.id, layer]));
+  type Operation = ProjectDocument["operations"][number];
+  const assignments = new Map<string, Operation[]>();
+  for (const operation of project.operations) {
+    if (operation.kind === "image") continue;
+    for (const id of new Set(operation.objectIds)) {
+      const operations = assignments.get(id) ?? [];
+      operations.push(operation);
+      assignments.set(id, operations);
+    }
+  }
+
+  const settings = new Map<string, { type: "Cut" | "Scan"; index: number; values: Record<string, string | number> }>();
+  const shapes: string[] = [];
+  const groups = new Map<string, string[]>();
+  for (const object of project.objects) {
+    const points = objectPoints(object);
+    if (!points) {
+      warnings.push(`„${object.name}“: Als Vektor nachzeichnen oder als Pfad übernehmen, um das Objekt in LightBurn zu verwenden.`);
+      continue;
+    }
+    const layer = layers.get(object.layerId);
+    const closed = object.type !== "path" || object.closed;
+    const vertices = closed && points.length > 2 && points[0]!.every((value, index) => value === points.at(-1)![index])
+      ? points.slice(0, -1) : points;
+    const vertList = vertices.map(([x, y]) => `V${number(x)} ${number(y)}c0x1c1x1`).join("");
+    const primList = vertices.slice(1).map((_, index) => `L${index} ${index + 1}`).join("") + (closed ? `L${vertices.length - 1} 0` : "");
+
+    for (const operation of assignments.get(object.id) ?? [undefined]) {
+      const key = `${object.layerId}:${operation?.id ?? ""}`;
+      let cut = settings.get(key);
+      if (!cut) {
+        const index = settings.size;
+        if (index >= 30) throw new Error("LightBurn unterstützt höchstens 30 Bearbeitungsebenen. Fasse Ebenen oder Bearbeitungen zusammen.");
+        const power = operation?.powerPercent ?? 0;
+        cut = {
+          index,
+          type: operation?.kind === "fill" ? "Scan" : "Cut",
+          values: {
+            index, name: operation?.name ?? layer?.name ?? "Layer",
+            speed: (operation?.speedMmPerMin ?? 1000) / 60,
+            minPower: power, maxPower: power, numPasses: operation?.passes ?? 1,
+            doOutput: Number(Boolean(operation?.enabled && layer?.visible && power > 0)),
+            hide: Number(layer?.visible === false), priority: index,
+            ...(operation?.kind === "fill" ? { interval: operation.lineSpacingMm } : {})
+          }
+        };
+        settings.set(key, cut);
+      }
+      const shape = `<Shape Type="Path" CutIndex="${cut.index}"><XForm>1 0 0 1 0 0</XForm><VertList>${vertList}</VertList><PrimList>${primList}</PrimList></Shape>`;
+      if (object.groupId) {
+        const group = groups.get(object.groupId) ?? [];
+        group.push(shape);
+        groups.set(object.groupId, group);
+      } else {
+        shapes.push(shape);
+      }
+    }
+  }
+  if (!shapes.length && !groups.size && warnings.length) throw new Error("Für den LightBurn-Export sind Vektoren erforderlich. Bilder nachzeichnen und Text in Pfade umwandeln.");
+  for (const group of groups.values()) {
+    shapes.push(`<Shape Type="Group"><XForm>1 0 0 1 0 0</XForm><Children>${group.join("")}</Children></Shape>`);
+  }
+  const cuts = Array.from(settings.values(), ({ type, values }) => {
+    const fields = Object.entries(values).map(([field, value]) => `<${field} Value="${typeof value === "number" ? number(value) : xml(value)}"/>`).join("");
+    return `<CutSetting type="${type}">${fields}</CutSetting>`;
+  });
+  const content = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<LightBurnProject AppVersion="2.0.00" FormatVersion="1" MaterialHeight="0" MirrorX="False" MirrorY="False">',
+    ...cuts, ...shapes, "</LightBurnProject>", ""
+  ].join("\n");
+  return { format: "lbrn2", content, warnings };
+}
+
 function area(points: Point[]): number {
   return points.reduce((sum, point, index) => {
     const next = points[(index + 1) % points.length]!;
@@ -244,6 +326,7 @@ function exportStl(project: ProjectDocument, options: ArtworkExportOptions): Art
 
 export function exportDocument(project: ProjectDocument, format: ArtworkExportFormat, options: ArtworkExportOptions = {}): ArtworkExportResult {
   if (format === "svg") return exportSvg(project);
+  if (format === "lbrn2") return exportLightBurn(project);
   if (format === "dxf") return exportDxf(project);
   return exportStl(project, options);
 }

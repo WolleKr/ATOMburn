@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createProject, type ProjectDocument } from "../../apps/desktop/src/domain/project.js";
 import { exportDocument } from "../../apps/desktop/src/exporters/export-document.js";
+import { importDocument } from "../../apps/desktop/src/importers/import-document.js";
 
 function projectWithObjects(): ProjectDocument {
   const project = createProject("Export fixture");
@@ -28,6 +29,26 @@ describe("artwork export", () => {
     expect(result.content).toContain("$INSUNITS\n70\n4");
     expect(result.content).toContain("LWPOLYLINE");
     expect(result.content).toContain("\n70\n1\n");
+  });
+
+  it("writes LightBurn V1 paths in millimetres and converts operation speed to mm/s", async () => {
+    const project = projectWithObjects();
+    project.operations = [
+      { id: "cut", name: "Cut & score", kind: "line", objectIds: ["rectangle-1"], enabled: true, speedMmPerMin: 600, powerPercent: 20, passes: 2 },
+      { id: "fill", name: "Fill", kind: "fill", objectIds: ["path-1"], enabled: true, speedMmPerMin: 1200, powerPercent: 10, passes: 1, lineSpacingMm: 0.15 }
+    ];
+    const { content, warnings } = exportDocument(project, "lbrn2");
+    expect(warnings).toEqual([]);
+    expect(content).toContain('FormatVersion="1"');
+    expect(content).toContain('name Value="Cut &amp; score"');
+    expect(content).toContain('<speed Value="10"/>');
+    expect(content).toContain('<numPasses Value="2"/>');
+    expect(content).toContain('<CutSetting type="Scan">');
+    expect(content).toContain('<interval Value="0.15"/>');
+    const result = await importDocument("geometry.lbrn2", Buffer.from(content));
+    expect(result.diagnostics).toEqual([]);
+    expect(result.objects[0]).toMatchObject({ type: "path", closed: true, pointsMm: [[5, 6], [15, 6], [15, 26], [5, 26]] });
+    expect(result.objects[1]).toMatchObject({ type: "path", closed: true, pointsMm: [[30, 30], [35, 30], [30, 35]] });
   });
 
   it("extrudes closed vector contours into an ASCII STL", () => {

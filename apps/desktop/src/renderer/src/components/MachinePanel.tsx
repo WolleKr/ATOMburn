@@ -4,8 +4,9 @@ import type { DiagnosticTarget, LocalDeviceProfile, SerialPortSummary } from "..
 import { getBridge } from "../platform";
 import type { Translator } from "../i18n";
 
-export function MachinePanel({ machine, onSnapshot, onClose, t }: {
+export function MachinePanel({ machine, waitForStartup, onSnapshot, onClose, t }: {
   machine: MachineSnapshot;
+  waitForStartup: () => Promise<MachineSnapshot> | undefined;
   onSnapshot: (snapshot: MachineSnapshot) => void;
   onClose: () => void;
   t: Translator;
@@ -40,6 +41,12 @@ export function MachinePanel({ machine, onSnapshot, onClose, t }: {
         await bridge.disconnectMachine();
         onSnapshot(await bridge.getMachineSnapshot());
       } else {
+        const starting = await waitForStartup()?.catch(() => undefined);
+        if (connection === "tcp" && starting?.connected) {
+          onSnapshot(starting);
+          onClose();
+          return;
+        }
         const target: DiagnosticTarget = connection === "tcp"
           ? { kind: "tcp", host: profile.host, port: profile.tcpPort }
           : { kind: "serial", path: serialPath };
@@ -54,9 +61,12 @@ export function MachinePanel({ machine, onSnapshot, onClose, t }: {
         onClose();
       }
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : String(failure));
+      const message = failure instanceof Error ? failure.message : String(failure);
+      setError(message.replace(/^Error invoking remote method 'machine:(?:connect|disconnect)': Error: /, ""));
     } finally { setBusy(false); }
   };
+
+  const connectionError = error || (!machine.connected && !busy ? machine.fault : undefined);
 
   return <div className="dialog-backdrop" role="presentation">
     <section className="machine-dialog" role="dialog" aria-modal="true" aria-labelledby="machine-title">
@@ -68,7 +78,7 @@ export function MachinePanel({ machine, onSnapshot, onClose, t }: {
         <label><input type="radio" name="machine-connection" checked={connection === "serial"} onChange={() => setConnection("serial")}/>{t.usbFallback}</label>
         {connection === "serial" && <label>COM <select value={serialPath} onChange={event => setSerialPath(event.target.value)}><option value="">—</option>{ports.map(port => <option key={port.path} value={port.path}>{port.path}</option>)}</select></label>}
       </fieldset>}
-      {error && <p role="alert">{error}</p>}
+      {connectionError && <p role="alert">{connectionError}</p>}
       <div className="dialog-actions">
         <button type="button" disabled={busy || active || !profile || (!machine.connected && (connection === "serial" && !serialPath))} onClick={() => void changeConnection()}>
           {machine.connected ? t.disconnectLaser : t.connectLaser}

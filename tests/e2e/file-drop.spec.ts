@@ -58,6 +58,20 @@ test("places dropped artwork and opens project files with their saved coordinate
   expect((await position())[4]).toBeCloseTo(180, 0);
   expect((await position())[5]).toBeCloseTo(160, 0);
 
+  const power = page.getByRole("textbox", { name: "SVG import Leistung" });
+  await power.focus();
+  await page.keyboard.press("Control+c");
+  await page.keyboard.press("Control+v");
+  await expect(page.locator("rect.canvas-object")).toHaveCount(1);
+  await page.locator("rect.canvas-object").click();
+  await expect(page.locator(".document-canvas")).toBeFocused();
+  await page.keyboard.press("Control+c");
+  await page.keyboard.press("Control+v");
+  await expect(page.locator("rect.canvas-object")).toHaveCount(2);
+  await expect(page.locator("rect.canvas-object--selected")).toHaveCount(1);
+  await page.keyboard.press("Control+z");
+  await expect(page.locator("rect.canvas-object")).toHaveCount(1);
+
   const png = await sharp({ create: { width: 40, height: 20, channels: 3, background: "blue" } }).withMetadata({ density: 96 }).png().toBuffer();
   await dropFile(page, "foto.png", png.toString("base64"), 350, 380);
   await expect(page.locator("image.canvas-object")).toHaveCount(1);

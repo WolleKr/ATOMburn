@@ -17,18 +17,18 @@ import type { LensCalibrationCaptureSet } from "../domain/camera-lens-capture.js
 import { SessionRecoveryPolicy, type RecoveryFault } from "../domain/session-recovery.js";
 import { importDocument } from "../importers/import-document.js";
 import { ARTWORK_FILE_EXTENSIONS, fileExtension, RASTER_FILE_EXTENSIONS, VECTOR_FILE_EXTENSIONS } from "../domain/artwork-files.js";
-import { exportDocument, type ArtworkExportFormat } from "../exporters/export-document.js";
+import { ARTWORK_EXPORT_FORMATS, exportDocument, isArtworkExportFormat, type ArtworkExportFormat } from "../exporters/export-document.js";
 import { convertCdrToSvg } from "./cdr-importer.js";
 import { traceRasterImage } from "./image-trace.js";
 import { parseGeneratedGrbl } from "../cam/line-cam.js";
 import { MachineController, type MachineAction } from "../machine/machine-controller.js";
 import type { Position2D } from "../machine/motion-safety.js";
-import type { AppInfo, CameraPreviewUpdate, CameraRequest, CameraResult, DiagnosticExportRequest, DiagnosticResult, DiagnosticTarget, ErrorIssueDraft, ExportActionResult, ImportActionResult, IssueHandoffResult, LocalDeviceProfile, MaterialLibraryActionResult, ProjectActionResult, SafetyAcknowledgement } from "../shared/contracts.js";
+import type { AppInfo, CameraPreviewUpdate, CameraRequest, CameraResult, DiagnosticExportRequest, DiagnosticResult, DiagnosticTarget, ErrorIssueDraft, ExportActionResult, ImportActionResult, IssueHandoffResult, LocalDeviceProfile, MaterialLibraryActionResult, ProjectActionResult, ProjectSaveResult, SafetyAcknowledgement } from "../shared/contracts.js";
 import { loadDeviceProfile, saveDeviceProfile } from "./device-profile-store.js";
 import { clearCameraCalibration, loadCameraCalibration, saveCameraCalibration } from "./camera-calibration-store.js";
 import { clearCameraLensCalibration, loadCameraLensCalibration, saveCameraLensCalibration } from "./camera-lens-calibration-store.js";
 import { clearCameraLensCaptures, loadCameraLensCaptures, saveCameraLensCaptures } from "./camera-lens-capture-store.js";
-import { loadProjectFile, saveProjectFile } from "./project-store.js";
+import { loadProjectFile, readWorkspaceDraft, saveProjectFile, writeWorkspaceDraft } from "./project-store.js";
 import { saveMaterialLibraryFile } from "./material-library-store.js";
 import { appLogPath, log, writeAppLog } from "./app-logger.js";
 import type { LogEntry } from "../shared/logging.js";
@@ -40,6 +40,9 @@ let mainWindow: BrowserWindow | null = null;
 const moduleDirectory = dirname(fileURLToPath(import.meta.url));
 let readyTimeout: NodeJS.Timeout | undefined;
 let activeProjectPath: string | undefined;
+const workspaceDraftPath = () => join(app.getPath("userData"), "workspace-draft.atomburn");
+let draftQueue = Promise.resolve();
+let draftRevision = 0;
 let activeMaterialLibraryPath: string | undefined;
 const serialAdapter = new NativeSerialAdapter();
 const connectionCoordinator = new ConnectionCoordinator();
@@ -134,14 +137,25 @@ function createWindow(): void {
   });
 
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  const contents = mainWindow.webContents;
+  contents.on("before-input-event", (_event, input) => {
+    // Let the renderer distinguish object shortcuts from normal text editing.
+    const key = input.key.toLowerCase();
+    contents.setIgnoreMenuShortcuts((input.control || input.meta) && !input.alt && (key === "c" || key === "v"));
+  });
   mainWindow.webContents.on("will-navigate", (event, url) => {
     const currentUrl = mainWindow?.webContents.getURL();
     if (currentUrl && url !== currentUrl) event.preventDefault();
   });
   mainWindow.webContents.on("will-attach-webview", (event) => event.preventDefault());
+  let reloadedAfterCrash = false;
   mainWindow.webContents.on("render-process-gone", (_event, details) => {
     stopCameraPreview();
     interruptMachineSession("renderer-crash", `Renderer process ended: ${details.reason}.`);
+    if (!reloadedAfterCrash && details.reason !== "clean-exit" && !contents.isDestroyed()) {
+      reloadedAfterCrash = true;
+      contents.reload();
+    }
   });
 
   if (process.env.ELECTRON_RENDERER_URL) {
@@ -233,16 +247,29 @@ async function chooseSavePath(project: ProjectDocument): Promise<string | undefi
   const safeName = project.name.replace(/[^a-zA-Z0-9äöüÄÖÜß _-]/g, "_").trim() || "project";
   const saved = await preferences();
   const directory = await existingDirectory(saved.lastProjectDirectory, app.getPath("documents"));
-  const selection = await dialog.showSaveDialog(mainWindow, { defaultPath: join(directory, `${safeName}.atomburn`), filters: [{ name: "ATOMburn project", extensions: ["atomburn"] }] });
+  const selection = await dialog.showSaveDialog(mainWindow, {
+    defaultPath: join(directory, safeName),
+    filters: [
+      { name: "ATOMburn project", extensions: ["atomburn"] },
+      ...ARTWORK_EXPORT_FORMATS.map(format => ({ name: artworkLabels[format], extensions: [format] }))
+    ]
+  });
   return selection.canceled ? undefined : selection.filePath;
 }
 
-async function saveFromRenderer(senderId: number, input: unknown, saveAs: boolean): Promise<ProjectActionResult> {
+async function saveFromRenderer(senderId: number, input: unknown, saveAs: boolean): Promise<ProjectSaveResult> {
   if (!isMainRenderer(senderId)) throw new Error("Untrusted IPC sender.");
   try {
     const project = parseProject(input);
-    const path = saveAs || !activeProjectPath ? await chooseSavePath(project) : activeProjectPath;
+    let path = saveAs || !activeProjectPath ? await chooseSavePath(project) : activeProjectPath;
     if (!path) return { status: "cancelled" };
+    const extension = fileExtension(basename(path));
+    if (isArtworkExportFormat(extension)) {
+      const { fileName, warnings } = await writeArtwork(project, extension, path);
+      return { status: "exported", fileName, warnings };
+    }
+    if (extension && extension !== "atomburn") throw new Error("Wähle ATOMburn, SVG, LBRN2, DXF oder STL als Dateityp.");
+    if (!extension) path += ".atomburn";
     await saveProjectFile(path, project);
     activeProjectPath = path;
     await rememberDirectory("lastProjectDirectory", path);
@@ -252,6 +279,25 @@ async function saveFromRenderer(senderId: number, input: unknown, saveAs: boolea
 
 ipcMain.handle("project:save", (event, project: unknown) => saveFromRenderer(event.sender.id, project, false));
 ipcMain.handle("project:save-as", (event, project: unknown) => saveFromRenderer(event.sender.id, project, true));
+
+ipcMain.handle("project:workspace-draft:load", async event => {
+  assertTrustedSender(event.sender.id);
+  await draftQueue;
+  activeProjectPath = undefined;
+  return readWorkspaceDraft(workspaceDraftPath());
+});
+
+ipcMain.handle("project:workspace-draft:save", (event, project: unknown) => {
+  assertTrustedSender(event.sender.id);
+  const revision = ++draftRevision;
+  const write = draftQueue.then(async () => {
+    if (revision === draftRevision) await writeWorkspaceDraft(workspaceDraftPath(), project);
+  });
+  draftQueue = write.catch(error => {
+    log("warn", "project.workspace-draft", "Automatic workspace backup failed.", { detail: error instanceof Error ? error.message : "Unknown error" });
+  });
+  return write;
+});
 ipcMain.handle("project:import", async (event, droppedPath?: unknown): Promise<ImportActionResult> => {
   if (!isMainRenderer(event.sender.id) || !mainWindow) throw new Error("Untrusted IPC sender.");
   try {
@@ -281,23 +327,27 @@ ipcMain.handle("project:import", async (event, droppedPath?: unknown): Promise<I
   } catch (error) { return { status: "error", message: error instanceof Error ? error.message : "Import failed." }; }
 });
 
-const artworkExtensions: Record<ArtworkExportFormat, string> = { svg: "svg", dxf: "dxf", stl: "stl" };
-const artworkLabels: Record<ArtworkExportFormat, string> = { svg: "SVG artwork", dxf: "DXF artwork", stl: "STL mesh" };
+const artworkLabels: Record<ArtworkExportFormat, string> = { svg: "SVG artwork", lbrn2: "LightBurn project", dxf: "DXF artwork", stl: "STL mesh" };
 function artworkName(project: ProjectDocument): string { return project.name.replace(/[^a-zA-Z0-9äöüÄÖÜß _-]/g, "_").trim().slice(0, 100) || "artwork"; }
-function ensureArtworkExtension(path: string, format: ArtworkExportFormat): string { return path.toLowerCase().endsWith(`.${artworkExtensions[format]}`) ? path : `${path}.${artworkExtensions[format]}`; }
+
+async function writeArtwork(project: ProjectDocument, format: ArtworkExportFormat, target: string) {
+  const exported = exportDocument(project, format);
+  await writeFile(target, exported.content, "utf8");
+  await rememberDirectory("lastExportDirectory", target);
+  return { fileName: basename(target), warnings: exported.warnings.length ? exported.warnings : undefined };
+}
 
 ipcMain.handle("artwork:export", async (event, input: unknown, format: unknown): Promise<ExportActionResult> => {
   if (!isMainRenderer(event.sender.id) || !mainWindow) throw new Error("Untrusted IPC sender.");
-  if (format !== "svg" && format !== "dxf" && format !== "stl") return { status: "error", message: "Unsupported artwork export format." };
+  if (!isArtworkExportFormat(format)) return { status: "error", message: "Unsupported artwork export format." };
   try {
     const project = parseProject(input);
-    const selected = await dialog.showSaveDialog(mainWindow, { title: `Export ${artworkLabels[format]}`, defaultPath: join(await existingDirectory((await preferences()).lastExportDirectory, app.getPath("documents")), `${artworkName(project)}.${artworkExtensions[format]}`), filters: [{ name: artworkLabels[format], extensions: [artworkExtensions[format]] }] });
+    const selected = await dialog.showSaveDialog(mainWindow, { title: `Export ${artworkLabels[format]}`, defaultPath: join(await existingDirectory((await preferences()).lastExportDirectory, app.getPath("documents")), `${artworkName(project)}.${format}`), filters: [{ name: artworkLabels[format], extensions: [format] }] });
     if (selected.canceled || !selected.filePath) return { status: "cancelled" };
-    const exported = exportDocument(project, format);
-    const target = ensureArtworkExtension(selected.filePath, format);
-    await writeFile(target, exported.content, "utf8");
-    await rememberDirectory("lastExportDirectory", target);
-    return { status: "ok", fileName: basename(target), warnings: exported.warnings.length ? exported.warnings : undefined };
+    const extension = fileExtension(basename(selected.filePath));
+    if (extension && extension !== format) throw new Error(`The selected file must end in .${format}.`);
+    const target = extension ? selected.filePath : `${selected.filePath}.${format}`;
+    return { status: "ok", ...await writeArtwork(project, format, target) };
   } catch (error) { return { status: "error", message: error instanceof Error ? error.message : "Artwork export failed." }; }
 });
 
@@ -563,5 +613,5 @@ app.on("window-all-closed", () => {
 app.on("before-quit",event=>{
   if(quitAfterDisconnect)return;
   event.preventDefault();
-  void disconnectMachineSession().finally(()=>{quitAfterDisconnect=true;app.quit();});
+  void Promise.all([disconnectMachineSession(), draftQueue]).finally(()=>{quitAfterDisconnect=true;app.quit();});
 });

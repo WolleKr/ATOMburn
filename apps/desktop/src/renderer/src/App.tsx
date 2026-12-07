@@ -15,6 +15,7 @@ import { Icon } from "./components/Icon";
 import { Inspector, type InspectorSection } from "./components/Inspector";
 import { ImportReportDialog } from "./components/ImportReportDialog";
 import { ErrorDialog } from "./components/ErrorDialog";
+import { MachinePanel } from "./components/MachinePanel";
 import { Splash } from "./components/Splash";
 import { ToolRail, type DrawingTool } from "./components/ToolRail";
 import { WorkspaceMenu, WorkspaceMenuBar } from "./components/WorkspaceMenu";
@@ -26,12 +27,11 @@ import { getInitialLanguage, getTranslations, LANGUAGE_STORAGE_KEY, type Languag
 
 const CamPreviewDialog = lazy(() => import("./components/CamPreviewDialog").then(({ CamPreviewDialog }) => ({ default: CamPreviewDialog })));
 const ConnectivityPanel = lazy(() => import("./components/ConnectivityPanel").then(({ ConnectivityPanel }) => ({ default: ConnectivityPanel })));
-const MachinePanel = lazy(() => import("./components/MachinePanel").then(({ MachinePanel }) => ({ default: MachinePanel })));
 const CameraCalibrationPanel = lazy(() => import("./components/CameraCalibrationPanel").then(({ CameraCalibrationPanel }) => ({ default: CameraCalibrationPanel })));
 const TraceImageDialog = lazy(() => import("./components/TraceImageDialog").then(({ TraceImageDialog }) => ({ default: TraceImageDialog })));
 
 const defaultInfo: AppInfo = { name: "ATOMburn", version: "0.55.0", platform: "Windows", architecture: "unknown" };
-let startupConnection: Promise<MachineSnapshot> | undefined;
+const skipRecoveryKey = "atomburn-skip-workspace-recovery";
 const disconnectedMachine:MachineSnapshot={connected:false,state:"Unknown",transcript:[]};
 function loadSoftwareHome() {
   try {
@@ -43,12 +43,29 @@ function loadSoftwareHome() {
   return { xMm: SOFTWARE_HOME_MIN_MM, yMm: SOFTWARE_HOME_MIN_MM };
 }
 
-export class AppErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
+export class AppErrorBoundary extends Component<{ children: ReactNode; onError?: (error: Error) => void }, { error: Error | null }> {
   state = { error: null as Error | null };
   static getDerivedStateFromError(error: Error) { return { error }; }
-  componentDidCatch(error: Error, info: ErrorInfo) { console.error("ATOMburn renderer failure", error, info); }
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error("ATOMburn renderer failure", error, info);
+    this.props.onError?.(error);
+  }
   render() {
-    if (this.state.error) return <main className="fatal-error" role="alert"><Brand/><h1>ATOMburn could not start</h1><p>The workspace stayed disconnected. Restart the application and review the local diagnostics.</p><code>{this.state.error.message}</code></main>;
+    if (this.state.error && this.props.onError) return null;
+    if (this.state.error) {
+      const t = getTranslations(getInitialLanguage());
+      return <main className="fatal-error" role="alert">
+        <Brand/><h1>{t.workspaceError}</h1><p>{t.workspaceRecoveryHint}</p>
+        <div className="fatal-error__actions">
+          <button type="button" onClick={() => window.location.reload()}>{t.workspaceReload}</button>
+          <button type="button" onClick={() => {
+            sessionStorage.setItem(skipRecoveryKey, "1");
+            window.location.reload();
+          }}>{t.workspaceOpenBlank}</button>
+        </div>
+        <code>{this.state.error.message}</code>
+      </main>;
+    }
     return this.props.children;
   }
 }
@@ -73,20 +90,53 @@ export function App({ initialSplash }: { initialSplash?: "show" | "skip" }) {
   const [activeTool, setActiveTool] = useState<DrawingTool>("select");
   const [errorReport, setErrorReport] = useState<AppErrorReport>();
   const [machine, setMachine] = useState<MachineSnapshot>(disconnectedMachine);
+  const startupConnection = useRef<Promise<MachineSnapshot>>(undefined);
+  const connectedOnce = useRef(false);
   const [laserAction, setLaserAction] = useState<ProjectLaserAction>();
   const [laserFeedback, setLaserFeedback] = useState<{ text: string; error?: boolean }>();
   const [language, setLanguage] = useState<Language>(() => getInitialLanguage());
   const [softwareHome, setSoftwareHome] = useState(loadSoftwareHome);
   const t = getTranslations(language);
   const project = editor.present.project;
-  const savedProject = useRef(project);
+  const [savedProject, setSavedProject] = useState(project);
+  const [skipRecovery] = useState(() => sessionStorage.getItem(skipRecoveryKey) === "1");
+  const [workspaceReady, setWorkspaceReady] = useState(() => !getBridge().loadWorkspaceDraft);
+  const [restoredDraft, setRestoredDraft] = useState(false);
+  const [draftError, setDraftError] = useState(false);
+  const lastDraft = useRef<typeof project | null>(undefined);
   const fileActionActive = useRef(false);
   const selectedRaster = editor.present.selectedIds.length === 1 ? project.objects.find((object): object is Extract<ProjectObject, { type: "raster" }> => object.id === editor.present.selectedIds[0] && object.type === "raster") : undefined;
-  const dispatchEditor = useCallback((command: EditorCommand) => setEditor((current) => current ? reduceEditor(current, command) : current), []);
+  const dispatchEditor = useCallback((command: EditorCommand) => {
+    if (workspaceReady) setEditor(current => reduceEditor(current, command));
+  }, [workspaceReady]);
   const reportError = useCallback((operation: string, error: unknown) => {
     setErrorReport(previous => createErrorReport(operation, error, previous));
     setStatus(`${operation} failed`);
   }, []);
+
+  useEffect(() => {
+    sessionStorage.removeItem(skipRecoveryKey);
+    const load = getBridge().loadWorkspaceDraft;
+    if (!load) return;
+    let active = true;
+    void load().then(draft => {
+      if (active && draft && !skipRecovery) {
+        setEditor(createEditorHistory(draft));
+        setRestoredDraft(true);
+      }
+    }).catch(() => { if (active) setDraftError(true); })
+      .finally(() => { if (active) setWorkspaceReady(true); });
+    return () => { active = false; };
+  }, [skipRecovery]);
+
+  useEffect(() => {
+    const save = getBridge().saveWorkspaceDraft;
+    if (!workspaceReady || !save) return;
+    const draft = project === savedProject ? null : project;
+    if (draft === lastDraft.current || (draft === null && lastDraft.current === undefined)) return;
+    lastDraft.current = draft;
+    void save(draft ?? undefined).then(() => setDraftError(false)).catch(() => setDraftError(true));
+  }, [project, savedProject, workspaceReady]);
 
   useEffect(() => {
     try { localStorage.setItem(LANGUAGE_STORAGE_KEY, language); } catch { /* continue without persistence */ }
@@ -125,17 +175,30 @@ export function App({ initialSplash }: { initialSplash?: "show" | "skip" }) {
   }, []);
 
   useEffect(() => {
-    if (!window.atomBurn) return;
+    if (machine.connected) connectedOnce.current = true;
+    if (!window.atomBurn || connectedOnce.current || machineOpen) return;
     let active = true;
-    startupConnection ??= getBridge().getDeviceProfile().then(profile =>
-      getBridge().connectMachine({ kind: "tcp", host: profile.host, port: profile.tcpPort }, {
-        physicallyPresent: true, workAreaClear: true, emergencyStopReady: true,
-        otherControllersClosed: true, motionApproved: true
-      }));
-    void startupConnection.then(snapshot => { if (active) setMachine(snapshot); })
-      .catch(() => undefined);
-    return () => { active = false; };
-  }, []);
+    let timer: number | undefined;
+    const connect = async () => {
+      const request = startupConnection.current ??= getBridge().getDeviceProfile().then(profile =>
+        getBridge().connectMachine({ kind: "tcp", host: profile.host, port: profile.tcpPort }, {
+          physicallyPresent: true, workAreaClear: true, emergencyStopReady: true,
+          otherControllersClosed: true, motionApproved: true
+        }));
+      try {
+        const snapshot = await request;
+        if (snapshot.connected) connectedOnce.current = true;
+        if (active) setMachine(snapshot);
+      } catch {
+        // The LaserCam can be online several seconds before its USB controller.
+      } finally {
+        if (startupConnection.current === request) startupConnection.current = undefined;
+        if (active && !connectedOnce.current) timer = window.setTimeout(() => void connect(), 5_000);
+      }
+    };
+    void connect();
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [machine.connected, machineOpen]);
 
   const pollMachine = useCallback(async (isCurrent: () => boolean) => {
     try {
@@ -148,15 +211,18 @@ export function App({ initialSplash }: { initialSplash?: "show" | "skip" }) {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || document.querySelector('[aria-modal="true"]')) return;
       const target = event.target as HTMLElement | null;
       const editingText = target?.tagName === "INPUT" || target?.tagName === "TEXTAREA" || target?.isContentEditable;
       const key = event.key.toLowerCase();
-      if ((event.ctrlKey || event.metaKey) && !editingText) {
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && !editingText) {
         if (key === "z") { event.preventDefault(); dispatchEditor({ type: event.shiftKey ? "redo" : "undo" }); }
         else if (key === "y") { event.preventDefault(); dispatchEditor({ type: "redo" }); }
         else if (key === "d") { event.preventDefault(); dispatchEditor({ type: "duplicate" }); }
-        else if (key === "c") { event.preventDefault(); dispatchEditor({ type: "copy" }); }
-        else if (key === "v") { event.preventDefault(); dispatchEditor({ type: "paste" }); }
+        else if (key === "c" || key === "v") {
+          event.preventDefault();
+          if (!event.repeat) dispatchEditor({ type: key === "c" ? "copy" : "paste" });
+        }
       } else if (!editingText && (key === "delete" || key === "backspace")) {
         event.preventDefault();
         dispatchEditor({ type: "delete" });
@@ -173,39 +239,45 @@ export function App({ initialSplash }: { initialSplash?: "show" | "skip" }) {
   }, [dispatchEditor]);
 
   const runFileAction = useCallback(async (label: string, action: () => Promise<void>) => {
-    if (fileActionActive.current) return;
+    if (!workspaceReady || fileActionActive.current) return;
     fileActionActive.current = true;
     try { await action(); }
     catch (error) { reportError(label, error); }
     finally { fileActionActive.current = false; }
-  }, [reportError]);
+  }, [reportError, workspaceReady]);
 
   const handleProjectAction = useCallback((action: "new" | "open", file?: File) => runFileAction(action === "new" ? t.newProject : t.openProject, async () => {
+    if (project !== savedProject && !window.confirm(file ? t.dropReplaceProject : t.replaceProject)) return;
     const bridge = getBridge();
     const result = action === "open" ? await bridge.openProject(file) : undefined;
     if (result?.status === "cancelled") return;
     if (result?.status === "error") throw new Error(result.message);
     const next = result?.project ?? await bridge.createProject();
-    savedProject.current = next;
+    setSavedProject(next);
+    setRestoredDraft(false);
     setEditor(createEditorHistory(next));
     setCanvasView(current => current + 1);
     setImportReport(null);
     setLaserFeedback(undefined);
     setSectionRequest({ section: "properties" });
     setStatus(result ? (result.recoveredFrom === "primary" ? result.fileName : `${result.fileName ?? next.name} · ${result.recoveredFrom}`) : t.newProjectNotSaved);
-  }), [runFileAction, t.newProject, t.newProjectNotSaved, t.openProject]);
+  }), [project, savedProject, runFileAction, t.newProject, t.newProjectNotSaved, t.openProject, t.dropReplaceProject, t.replaceProject]);
 
   const handleSave = useCallback((saveAs: boolean) => runFileAction(saveAs ? t.saveAs : t.save, async () => {
     const result = await (saveAs ? getBridge().saveProjectAs(project) : getBridge().saveProject(project));
     if (result.status === "ok") {
-      savedProject.current = project;
+      setSavedProject(project);
+      setRestoredDraft(false);
       setStatus(`Saved ${result.fileName ?? "project"}`);
+    } else if (result.status === "exported") {
+      setStatus(result.fileName);
+      if (result.warnings?.length) window.alert(`${result.fileName}\n\n${result.warnings.join("\n")}`);
     } else if (result.status === "error") throw new Error(result.message);
   }), [project, runFileAction, t.save, t.saveAs]);
 
   const handleRename = useCallback((name: string) => {
-    setEditor((current) => current ? reduceEditor(current, { type: "replace-project", project: { ...current.present.project, name } }) : current);
-  }, []);
+    if (workspaceReady) setEditor(current => reduceEditor(current, { type: "replace-project", project: { ...current.present.project, name } }));
+  }, [workspaceReady]);
   const handleTool = useCallback((tool: DrawingTool) => {
     setActiveTool(tool);
     if (tool === "text") setSectionRequest({ section: "properties" });
@@ -230,7 +302,6 @@ export function App({ initialSplash }: { initialSplash?: "show" | "skip" }) {
     }
     const extension = fileExtension(file.name);
     if (extension === "atomburn") {
-      if (project !== savedProject.current && !window.confirm(t.dropReplaceProject)) return;
       void handleProjectAction("open", file);
     } else if (ARTWORK_FILE_EXTENSIONS.includes(extension)) {
       void handleImport(file, position);
@@ -266,6 +337,17 @@ export function App({ initialSplash }: { initialSplash?: "show" | "skip" }) {
     } catch (error) {
       setLaserFeedback({ text: error instanceof Error ? error.message : String(error), error: true });
     } finally { setLaserAction(undefined); }
+  };
+
+  const optionalDialogOpen = machineOpen || connectivityOpen || importReport || camOpen || cameraCalibrationOpen || traceOpen;
+  const handleDialogError = (error: Error) => {
+    setMachineOpen(false);
+    setConnectivityOpen(false);
+    setImportReport(null);
+    setCamOpen(false);
+    setCameraCalibrationOpen(false);
+    setTraceOpen(false);
+    reportError(t.dialogError, error);
   };
 
   return (
@@ -315,17 +397,17 @@ export function App({ initialSplash }: { initialSplash?: "show" | "skip" }) {
         <button className="about-button" type="button" onClick={() => setAboutOpen(true)}><Icon name="about"/>{t.about}</button>
       </header>
       <div className="workspace workspace--fixed-inspector"><ToolRail activeTool={activeTool} onTool={handleTool} onHome={()=>void handleMachineAction({type:"home"})}/><CanvasStage key={`${canvasView}-${activeTool}`} editor={editor} activeTool={activeTool} machineHome={{connected:machine.connected,xMm:softwareHome.xMm,yMm:softwareHome.yMm}} onAction={handleProjectAction} onCommand={dispatchEditor} onFileDrop={handleFileDrop} t={t}/><div className="inspector-stack"><Inspector sectionRequest={sectionRequest} editor={editor} onRename={handleRename} onCommand={dispatchEditor} machine={machine} machineHome={softwareHome} onSetMachineHome={setSoftwareHome} onOpenMachine={()=>setMachineOpen(true)} onMachineAction={action=>void handleMachineAction(action)} onOpenPreview={() => setCamOpen(true)} onProjectAction={action => void handleProjectLaserAction(action)} laserAction={laserAction} laserFeedback={laserFeedback} t={t}/></div></div>
-      <footer className="status-bar"><span>{status ?? t.newProjectNotSaved}</span><span className="status-bar__version">ATOMburn {appInfo.version}</span></footer>
+      <footer className="status-bar"><span role="status">{draftError ? t.workspaceBackupFailed : status ?? (restoredDraft ? t.workspaceRecovered : t.newProjectNotSaved)}</span><span className="status-bar__version">ATOMburn {appInfo.version}</span></footer>
       {aboutOpen ? <AboutDialog info={appInfo} onClose={() => setAboutOpen(false)}/> : null}
       {errorReport ? <ErrorDialog report={errorReport} info={appInfo} onClose={() => setErrorReport(undefined)}/> : null}
-      <Suspense fallback={<div role="status">Loading optional feature…</div>}>
+      {optionalDialogOpen ? <AppErrorBoundary onError={handleDialogError}><Suspense fallback={<div role="status">Loading optional feature…</div>}>
         {connectivityOpen ? <ConnectivityPanel onClose={() => setConnectivityOpen(false)}/> : null}
-        {machineOpen ? <MachinePanel machine={machine} onSnapshot={setMachine} onClose={() => setMachineOpen(false)} t={t}/> : null}
+        {machineOpen ? <MachinePanel machine={machine} waitForStartup={() => startupConnection.current} onSnapshot={setMachine} onClose={() => setMachineOpen(false)} t={t}/> : null}
         {importReport ? <ImportReportDialog imported={importReport} onClose={() => setImportReport(null)}/> : null}
         {camOpen&&project?<CamPreviewDialog project={{ ...project, operations: laserOperations(project) }} onClose={()=>setCamOpen(false)} onStatus={setStatus}/>:null}
         {cameraCalibrationOpen ? <CameraCalibrationPanel onClose={() => setCameraCalibrationOpen(false)} /> : null}
         {traceOpen && selectedRaster ? <TraceImageDialog raster={selectedRaster} onClose={() => setTraceOpen(false)} onApply={(paths, deleteSource) => { dispatchEditor({ type: "trace-raster", sourceObjectId: selectedRaster.id, paths, deleteSource }); setTraceOpen(false); setStatus(`${paths.length} ${t.traceApplied}`); }} t={t} /> : null}
-      </Suspense>
+      </Suspense></AppErrorBoundary> : null}
       <Splash visible={splashVisible}/>
     </div>
   );
