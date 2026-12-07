@@ -56,9 +56,9 @@ test("keeps arrangement fields editable and closes after an action", async ({ pa
   await page.addInitScript(() => {
     Object.assign(window, { atomBurn: {
       rendererReady: () => undefined,
-      getAppInfo: async () => ({ name: "ATOMburn", version: "0.50.0", platform: "Windows" }),
+      getAppInfo: async () => ({ name: "ATOMburn", version: "0.55.0", platform: "Windows" }),
       getDeviceProfile: async () => ({ host: "127.0.0.1" }),
-      getCameraFrame: async () => ({ status: "error", message: "Camera unavailable" }),
+      watchCameraPreview: () => () => undefined,
       getMachineSnapshot: async () => ({ connected: false, state: "Unknown", transcript: [] }),
       listSystemFonts: async () => [],
       importDocument: async () => ({

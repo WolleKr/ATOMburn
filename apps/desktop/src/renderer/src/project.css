@@ -189,6 +189,26 @@
 
 /* Editor viewport: zoom enlarges the SVG without changing millimetre geometry. */
 .work-area { overflow: auto; }
+.canvas-file-drop {
+  position: absolute;
+  inset: 36px 14px 14px 36px;
+  z-index: 4;
+  display: grid;
+  place-items: center;
+  background: #10273161;
+  border: 2px dashed var(--cyan);
+  border-radius: 6px;
+  pointer-events: none;
+}
+.canvas-file-drop span {
+  max-width: calc(100% - 24px);
+  padding: 10px 16px;
+  border: 1px solid var(--cyan);
+  border-radius: 4px;
+  background: #0e222c;
+  color: var(--text);
+  text-align: center;
+}
 .document-canvas { min-width: 100%; min-height: 100%; }
 
 /* One aspect-ratio-preserving document surface drives SVG, labels and pointer geometry. */

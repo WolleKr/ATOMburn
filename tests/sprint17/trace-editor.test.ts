@@ -32,6 +32,9 @@ describe("Raster trace editor command", () => {
     expect(traced.present.project.objects.every((object) => object.type === "path")).toBe(true);
     expect(traced.present.project.objects.map((object) => object.groupId)).toEqual(["trace-group-1", "trace-group-1"]);
     expect(traced.present.project.objects.map((object) => object.transform)).toEqual([raster.transform, raster.transform]);
+    expect(traced.present.project.operations).toEqual([
+      expect.objectContaining({ kind: "line", objectIds: traced.present.selectedIds, powerPercent: 0 })
+    ]);
     expect(traced.present.selectedIds).toHaveLength(2);
     expect(reduceEditor(traced, { type: "undo" }).present.project.objects).toEqual([raster]);
   });

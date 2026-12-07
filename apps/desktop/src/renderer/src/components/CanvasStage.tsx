@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type WheelEvent } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type PointerEvent, type WheelEvent } from "react";
 import { applyTransform, type ProjectObject } from "../../../domain/project";
 import { scaleSelected, transformSelected, type EditorCommand, type EditorHistory } from "../../../editor/editor-state";
 import { Icon } from "./Icon";
@@ -56,9 +56,11 @@ export function clampZoom(value:number){return Math.min(10,Math.max(1/3,value));
 export function axisTicks(max:number,pixelsPerMm:number){const step=AXIS_STEPS.find(candidate=>candidate*pixelsPerMm>=30)??AXIS_STEPS.at(-1)??1000,values=Array.from({length:Math.floor(max/step)+1},(_,index)=>index*step);if(values.at(-1)!==max)values.push(max);return values;}
 function paletteForeground(color:string){const red=parseInt(color.slice(1,3),16),green=parseInt(color.slice(3,5),16),blue=parseInt(color.slice(5,7),16);return red*.299+green*.587+blue*.114>145?"#101519":"#f7fbfd";}
 
-export function CanvasStage({editor,onAction,onCommand,activeTool="select",machineHome,t}:{editor:EditorHistory|null;onAction:(action:"new"|"open")=>void;onCommand:(command:EditorCommand)=>void;activeTool?:DrawingTool;machineHome?:{connected:boolean;xMm:number;yMm:number};t?:Translator}){
+export function CanvasStage({editor,onAction,onCommand,onFileDrop,activeTool="select",machineHome,t}:{editor:EditorHistory|null;onAction:(action:"new"|"open")=>void;onCommand:(command:EditorCommand)=>void;onFileDrop?:(files:File[],position:Point)=>void;activeTool?:DrawingTool;machineHome?:{connected:boolean;xMm:number;yMm:number};t?:Translator}){
   const[zoom,setZoom]=useState(1),[gesture,setGesture]=useState<Gesture>(),[polygon,setPolygon]=useState<Point[]>([]),[cutPoints,setCutPoints]=useState<CutContact[]>([]),[fitSize,setFitSize]=useState({width:400,height:400});const svgRef=useRef<SVGSVGElement>(null),scrollRef=useRef<HTMLElement>(null);
   const [trimTarget, setTrimTarget] = useState<ReturnType<typeof findTrimSegment>>();
+  const [fileOverCanvas, setFileOverCanvas] = useState(false);
+  const dragDepth = useRef(0);
   const project=editor?.present.project??null,selectedIds=editor?.present.selectedIds??[],selected=new Set(selectedIds),width=project?.machine.widthMm??400,height=project?.machine.heightMm??400,labels=t??getTranslations("en");
   const visibleLayers=useMemo(()=>new Set(project?.layers.filter(({visible})=>visible).map(({id})=>id)),[project?.layers]);const lockedLayers=useMemo(()=>new Set(project?.layers.filter(({locked})=>locked).map(({id})=>id)),[project?.layers]);const layerColors=useMemo(()=>new Map(project?.layers.map((layer,index)=>[layer.id,layer.color??["#68c5e8","#f45ac6","#7ddc78","#f4c45e","#a68cff"][index%5]])),[project?.layers]);
   const snapshot = editor?.present;
@@ -71,6 +73,27 @@ export function CanvasStage({editor,onAction,onCommand,activeTool="select",machi
   const selectedObjects=displayObjects?.filter(object=>selected.has(object.id))??[];const selectionBounds=boundsOf(selectedObjects),selectedLayerIds=new Set(selectedObjects.map(object=>object.layerId));
   const paletteLayer=project?(selectedLayerIds.size>1?undefined:project.layers.find(layer=>layer.id===selectedObjects[0]?.layerId)??project.layers.find(layer=>layer.visible&&!layer.locked)??project.layers[0]):undefined,paletteColor=paletteLayer?(paletteLayer.color??layerColors.get(paletteLayer.id)??"").toLowerCase():"";
   const toPoint=(clientX:number,clientY:number):Point=>{const rect=svgRef.current?.getBoundingClientRect();if(!rect||rect.width<=0||rect.height<=0)return{x:0,y:0};return{x:(clientX-rect.left)/rect.width*width,y:height-(clientY-rect.top)/rect.height*height};};
+  const enterFile = (event: DragEvent) => {
+    if (!onFileDrop || !event.dataTransfer.types.includes("Files")) return;
+    dragDepth.current++;
+    setFileOverCanvas(true);
+  };
+  const leaveFile = () => {
+    dragDepth.current = Math.max(0, dragDepth.current - 1);
+    if (!dragDepth.current) setFileOverCanvas(false);
+  };
+  const acceptFile = (event: DragEvent) => {
+    if (!onFileDrop || !event.dataTransfer.types.includes("Files")) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+  };
+  const dropFile = (event: DragEvent) => {
+    dragDepth.current = 0;
+    setFileOverCanvas(false);
+    if (!onFileDrop || !event.dataTransfer.types.includes("Files")) return;
+    event.preventDefault();
+    onFileDrop(Array.from(event.dataTransfer.files), toPoint(event.clientX, event.clientY));
+  };
   const beginPan=(event:PointerEvent<SVGElement>)=>{event.preventDefault();event.stopPropagation();svgRef.current?.setPointerCapture?.(event.pointerId);const container=scrollRef.current;setGesture({kind:"pan",startClient:{x:event.clientX,y:event.clientY},startScroll:{x:container?.scrollLeft??0,y:container?.scrollTop??0}});};
 const beginCanvas=(event:PointerEvent<SVGSVGElement>)=>{if(event.button===2){beginPan(event);return;}if(!project)return;const point=toPoint(event.clientX,event.clientY);if(activeTool==="cut"){const candidate=findTrimSegment(project,[point.x,point.y],visibleLayers,lockedLayers,Math.max(4,12/zoom));if(!candidate)return;onCommand({type:"trim-path",objectId:candidate.objectId,segmentIndex:candidate.segmentIndex,pointMm:[point.x,point.y]});setTrimTarget(undefined);return;}if(activeTool==="select"){event.currentTarget.setPointerCapture?.(event.pointerId);setGesture({kind:"select-box",start:point,last:point,additive:event.ctrlKey||event.metaKey||event.shiftKey});return;}if(activeTool==="rectangle"||activeTool==="rounded-rectangle"||activeTool==="ellipse"||activeTool==="line"){event.currentTarget.setPointerCapture?.(event.pointerId);setGesture({kind:"draw",tool:activeTool,start:point,last:point});return;}if(activeTool==="polygon"){setPolygon(current=>[...current,point]);return;}if(activeTool==="text"){onCommand({type:"add-text",xMm:point.x,yMm:point.y,text:"Text",heightMm:10});return;}if(activeTool==="array")onCommand({type:"array",columns:2,rows:2,dxMm:10,dyMm:10});};
   const movePointer=(event:PointerEvent<SVGSVGElement>)=>{const point=toPoint(event.clientX,event.clientY);if(activeTool==="cut"&&!gesture){setTrimTarget(project?findTrimSegment(project,[point.x,point.y],visibleLayers,lockedLayers,Math.max(4,12/zoom)):undefined);return;}if(!gesture || ("pointerId" in gesture && gesture.pointerId!==event.pointerId))return;if(gesture.kind==="pan"){const container=scrollRef.current;if(container){container.scrollLeft=gesture.startScroll.x-(event.clientX-gesture.startClient.x);container.scrollTop=gesture.startScroll.y-(event.clientY-gesture.startClient.y);}return;}setGesture(current=>current?(current.kind==="rotate"?{...current,lastAngle:Math.atan2(point.y-current.center.y,point.x-current.center.x)}:current.kind==="resize"?{...current,last:point,free:event.shiftKey}:{...current,last:point}):current);};
@@ -87,7 +110,9 @@ const beginCanvas=(event:PointerEvent<SVGSVGElement>)=>{if(event.button===2){beg
   const handleRadius=3/zoom,homeX=Math.min(width,Math.max(0,machineHome?.xMm??0)),homeY=Math.min(height,Math.max(0,machineHome?.yMm??0));
   const xTicks=axisTicks(width,fitSize.width/width*zoom),yTicks=axisTicks(height,fitSize.height/height*zoom);
   const resizeHandles=selectionBounds?([['nw',selectionBounds.minX,selectionBounds.maxY],['n',(selectionBounds.minX+selectionBounds.maxX)/2,selectionBounds.maxY],['ne',selectionBounds.maxX,selectionBounds.maxY],['e',selectionBounds.maxX,(selectionBounds.minY+selectionBounds.maxY)/2],['se',selectionBounds.maxX,selectionBounds.minY],['s',(selectionBounds.minX+selectionBounds.maxX)/2,selectionBounds.minY],['sw',selectionBounds.minX,selectionBounds.minY],['w',selectionBounds.minX,(selectionBounds.minY+selectionBounds.maxY)/2]] as const):[];
-  return <main className="canvas-stage" aria-label={labels.editorActions}><div className="ruler ruler--horizontal" aria-hidden="true"/><div className="ruler ruler--vertical" aria-hidden="true"/><section ref={scrollRef} className="work-area" aria-label={`${labels.workArea} ${width} by ${height} millimetres`} data-zoom={`${Math.round(zoom*100)}%`} onWheel={wheelZoom}><div className="document-surface" style={surfaceStyle}>
+  return <main className="canvas-stage" aria-label={labels.editorActions} onDragEnter={enterFile} onDragLeave={leaveFile} onDragOver={acceptFile} onDrop={dropFile}>
+    {fileOverCanvas && <div className="canvas-file-drop"><span>{labels.dropFileOnCanvas}</span></div>}
+    <div className="ruler ruler--horizontal" aria-hidden="true"/><div className="ruler ruler--vertical" aria-hidden="true"/><section ref={scrollRef} className="work-area" aria-label={`${labels.workArea} ${width} by ${height} millimetres`} data-zoom={`${Math.round(zoom*100)}%`} onWheel={wheelZoom}><div className="document-surface" style={surfaceStyle}>
     <div className="axis-scale axis-scale--x" aria-label="X axis millimetres">{xTicks.map((value,index)=><span key={value} aria-label={`X ${value} mm`} data-edge={index===0?"start":index===xTicks.length-1?"end":undefined} style={{left:`${value/width*100}%`}}>{value}</span>)}</div>
     <div className="axis-scale axis-scale--x axis-scale--bottom" aria-label="X axis millimetres bottom">{xTicks.map((value,index)=><span key={value} aria-label={`X ${value} mm`} data-edge={index===0?"start":index===xTicks.length-1?"end":undefined} style={{left:`${value/width*100}%`}}>{value}</span>)}</div>
     <div className="axis-scale axis-scale--y" aria-label="Y axis millimetres">{yTicks.map((value,index)=><span key={value} aria-label={`Y ${value} mm`} data-edge={index===0?"start":index===yTicks.length-1?"end":undefined} style={{top:`${100-value/height*100}%`}}>{value}</span>)}</div>

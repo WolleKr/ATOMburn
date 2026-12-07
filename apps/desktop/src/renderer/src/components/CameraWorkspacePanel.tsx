@@ -1,55 +1,24 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import offlineCamera from "../../../../assets/lasercam-offline.webp";
 import type { MachineSnapshot } from "../../../machine/machine-controller";
+import type { CameraPreviewUpdate } from "../../../shared/contracts";
+import type { Translator } from "../i18n";
 import { getBridge } from "../platform";
 
-export function CameraWorkspacePanel({ onClose, machine }: { onClose?: () => void; machine?: MachineSnapshot }) {
-  const [image, setImage] = useState<string>();
-  const [message, setMessage] = useState("Loading camera…");
-  const [capturedAt, setCapturedAt] = useState<number>();
-  const [clock, setClock] = useState(0);
+export function CameraWorkspacePanel({ machine, t }: { machine?: MachineSnapshot; t: Translator }) {
+  const [preview, setPreview] = useState<CameraPreviewUpdate>();
   const [paused, setPaused] = useState(false);
-  const [busy, setBusy] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [stopPending, setStopPending] = useState(false);
   const [stopMessage, setStopMessage] = useState<string>();
-  const busyRef = useRef(false);
   const expandedCloseRef = useRef<HTMLButtonElement>(null);
-
-  const reload = useCallback(async () => {
-    if (busyRef.current) return;
-    busyRef.current = true;
-    setBusy(true);
-    try {
-      const profile = await getBridge().getDeviceProfile();
-      const result = await getBridge().getCameraFrame({ host: profile.host });
-      const now = Date.now();
-      setClock(now);
-      if (result.status === "ok") {
-        setImage(result.dataUrl);
-        setCapturedAt(now);
-        setMessage("Live snapshot");
-      } else {
-        setImage(undefined);
-        setMessage(`Offline · ${result.message}`);
-      }
-    } catch (error) {
-      setImage(undefined);
-      setMessage(`Error · ${error instanceof Error ? error.message : "Camera unavailable"}`);
-    } finally {
-      busyRef.current = false;
-      setBusy(false);
-    }
-  }, []);
 
   useEffect(() => {
     if (paused) return;
-    const initial = window.setTimeout(() => void reload(), 0);
-    const timer = window.setInterval(() => void reload(), 2_000);
-    return () => {
-      window.clearTimeout(initial);
-      window.clearInterval(timer);
-    };
-  }, [paused, reload]);
+    return getBridge().watchCameraPreview(update => {
+      setPreview(current => current?.status === "offline" && update.status === "offline" ? current : update);
+    });
+  }, [paused]);
 
   useEffect(() => {
     if (!expanded) return;
@@ -81,8 +50,17 @@ export function CameraWorkspacePanel({ onClose, machine }: { onClose?: () => voi
     }
   };
 
-  const age = capturedAt ? Math.max(0, Math.round((clock - capturedAt) / 1_000)) : undefined;
-  const cameraStatus = `${paused ? "Paused" : message}${age === undefined ? "" : ` · ${age}s old`}`;
+  const image = preview?.status === "stream" || preview?.status === "snapshot" ? preview.dataUrl : undefined;
+  const cameraStatus = paused ? t.cameraPaused : !preview ? t.cameraConnecting :
+    preview.status === "stream" ? t.cameraLive : preview.status === "snapshot" ? t.cameraSnapshots : t.cameraOffline;
+  const statusDot = `camera-live-dot camera-live-dot--${image && !paused ? "online" : "offline"}`;
+  const cameraImage = (
+    <img src={image ?? offlineCamera} alt={image ? t.cameraImage : t.cameraIllustration} />
+  );
+  const togglePause = () => {
+    if (paused) setPreview(undefined);
+    setPaused(!paused);
+  };
   const emergencyStopButton = (expandedButton = false) => (
     <button
       className={`camera-emergency-stop${expandedButton ? " camera-emergency-stop--expanded" : ""}`}
@@ -100,14 +78,13 @@ export function CameraWorkspacePanel({ onClose, machine }: { onClose?: () => voi
     <aside className="camera-workspace" aria-label="Camera workspace">
       <header>
         <strong>LaserCam</strong>
-        {onClose ? <button type="button" onClick={onClose} aria-label="Close camera">×</button> : <span className={`camera-live-dot camera-live-dot--${image ? "online" : "offline"}`} aria-label={`Camera ${image ? "online" : "offline"}`} />}
+        <span className={statusDot} aria-hidden="true" />
       </header>
-      <div className="camera-workspace__image">{image ? <img src={image} alt="Current LaserCam snapshot" /> : <span>{message}</span>}</div>
-      <p>{cameraStatus}</p>
+      <div className="camera-workspace__image">{cameraImage}</div>
+      <p role="status">{cameraStatus}</p>
       <div className="camera-workspace__actions">
-        <button type="button" onClick={() => setPaused(value => !value)}>{paused ? "Resume" : "Pause"}</button>
-        <button type="button" disabled={busy} onClick={() => void reload()}>Reload</button>
-        <button className="camera-expand-button" type="button" onClick={() => setExpanded(true)} aria-haspopup="dialog">⤢ Enlarge view</button>
+        <button type="button" onClick={togglePause}>{paused ? t.resume : t.pause}</button>
+        <button className="camera-expand-button" type="button" onClick={() => setExpanded(true)} aria-haspopup="dialog">⤢ {t.cameraEnlarge}</button>
       </div>
       <div className="camera-workspace__safety">
         <div>{emergencyStopButton()}</div>
@@ -117,13 +94,13 @@ export function CameraWorkspacePanel({ onClose, machine }: { onClose?: () => voi
         <div className="camera-viewer-backdrop">
           <section className="camera-viewer" role="dialog" aria-modal="true" aria-labelledby="camera-viewer-title">
             <header className="camera-viewer__header">
-              <div><span className="camera-viewer__eyebrow">Live inspection</span><h2 id="camera-viewer-title">LaserCam expanded view</h2></div>
-              <button ref={expandedCloseRef} type="button" onClick={() => setExpanded(false)}>Close view</button>
+              <h2 id="camera-viewer-title">LaserCam</h2>
+              <button ref={expandedCloseRef} type="button" onClick={() => setExpanded(false)}>{t.close}</button>
             </header>
             <div className="camera-viewer__body">
-              <div className="camera-viewer__frame">{image ? <img src={image} alt="Expanded current LaserCam snapshot" /> : <span>{message}</span>}</div>
+              <div className="camera-viewer__frame">{cameraImage}</div>
               <aside className="camera-viewer__controls">
-                <div className="camera-viewer__status"><span className={`camera-live-dot camera-live-dot--${image ? "online" : "offline"}`} aria-hidden="true" /><strong>{cameraStatus}</strong></div>
+                <div className="camera-viewer__status"><span className={statusDot} aria-hidden="true" /><strong>{cameraStatus}</strong></div>
                 {emergencyStopButton(true)}
                 {stopMessage ? <span className="camera-viewer__stop-message" role="status">{stopMessage}</span> : null}
               </aside>

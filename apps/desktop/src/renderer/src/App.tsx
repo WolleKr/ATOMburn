@@ -1,10 +1,12 @@
-import { Component, lazy, Suspense, useCallback, useEffect, useState, type ErrorInfo, type ReactNode } from "react";
+import { Component, lazy, Suspense, useCallback, useEffect, useRef, useState, type ErrorInfo, type ReactNode } from "react";
 import { createEditorHistory, reduceEditor, selectionCenter, type EditorCommand, type EditorHistory } from "../../editor/editor-state";
 import type { AppInfo } from "../../shared/contracts";
 import type { ImportedDocument } from "../../domain/import";
+import { ARTWORK_FILE_EXTENSIONS, fileExtension } from "../../domain/artwork-files";
 import type { ArtworkExportFormat } from "../../exporters/export-document";
 import { createProject, type ProjectObject } from "../../domain/project";
 import type { MachineAction, MachineSnapshot, ProjectLaserAction } from "../../machine/machine-controller";
+import { SOFTWARE_HOME_MIN_MM } from "../../machine/motion-safety";
 import { AboutDialog } from "./components/AboutDialog";
 import { ArrangeMenu } from "./components/ArrangeMenu";
 import { Brand } from "./components/Brand";
@@ -28,10 +30,18 @@ const MachinePanel = lazy(() => import("./components/MachinePanel").then(({ Mach
 const CameraCalibrationPanel = lazy(() => import("./components/CameraCalibrationPanel").then(({ CameraCalibrationPanel }) => ({ default: CameraCalibrationPanel })));
 const TraceImageDialog = lazy(() => import("./components/TraceImageDialog").then(({ TraceImageDialog }) => ({ default: TraceImageDialog })));
 
-const defaultInfo: AppInfo = { name: "ATOMburn", version: "0.50.0", platform: "Windows", architecture: "unknown" };
+const defaultInfo: AppInfo = { name: "ATOMburn", version: "0.55.0", platform: "Windows", architecture: "unknown" };
 let startupConnection: Promise<MachineSnapshot> | undefined;
 const disconnectedMachine:MachineSnapshot={connected:false,state:"Unknown",transcript:[]};
-function loadSoftwareHome(){try{const stored=JSON.parse(localStorage.getItem("atomburn-software-home")??"") as {xMm?:unknown;yMm?:unknown};if(typeof stored.xMm==="number"&&typeof stored.yMm==="number"&&stored.xMm>=0&&stored.xMm<=400&&stored.yMm>=0&&stored.yMm<=400)return{xMm:stored.xMm,yMm:stored.yMm};}catch{/* use safe default */}return{xMm:0,yMm:0};}
+function loadSoftwareHome() {
+  try {
+    const { xMm, yMm } = JSON.parse(localStorage.getItem("atomburn-software-home") ?? "{}") as { xMm?: unknown; yMm?: unknown };
+    if (typeof xMm === "number" && typeof yMm === "number" && xMm >= 0 && xMm <= 400 && yMm >= 0 && yMm <= 400) {
+      return { xMm: Math.max(SOFTWARE_HOME_MIN_MM, xMm), yMm: Math.max(SOFTWARE_HOME_MIN_MM, yMm) };
+    }
+  } catch { /* use safe default */ }
+  return { xMm: SOFTWARE_HOME_MIN_MM, yMm: SOFTWARE_HOME_MIN_MM };
+}
 
 export class AppErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
   state = { error: null as Error | null };
@@ -53,6 +63,7 @@ export function App({ initialSplash }: { initialSplash?: "show" | "skip" }) {
   const [appInfo, setAppInfo] = useState<AppInfo>(defaultInfo);
   const [status, setStatus] = useState<string>();
   const [editor, setEditor] = useState<EditorHistory>(() => createEditorHistory(createProject()));
+  const [canvasView, setCanvasView] = useState(0);
   const [connectivityOpen, setConnectivityOpen] = useState(false);
   const [machineOpen, setMachineOpen] = useState(false);
   const [importReport, setImportReport] = useState<ImportedDocument | null>(null);
@@ -68,6 +79,8 @@ export function App({ initialSplash }: { initialSplash?: "show" | "skip" }) {
   const [softwareHome, setSoftwareHome] = useState(loadSoftwareHome);
   const t = getTranslations(language);
   const project = editor.present.project;
+  const savedProject = useRef(project);
+  const fileActionActive = useRef(false);
   const selectedRaster = editor.present.selectedIds.length === 1 ? project.objects.find((object): object is Extract<ProjectObject, { type: "raster" }> => object.id === editor.present.selectedIds[0] && object.type === "raster") : undefined;
   const dispatchEditor = useCallback((command: EditorCommand) => setEditor((current) => current ? reduceEditor(current, command) : current), []);
   const reportError = useCallback((operation: string, error: unknown) => {
@@ -87,6 +100,18 @@ export function App({ initialSplash }: { initialSplash?: "show" | "skip" }) {
     const timer = window.setTimeout(() => setSplashVisible(false), reduceMotion ? 80 : 1_150);
     return () => window.clearTimeout(timer);
   }, [keepSplash, skipSplash]);
+
+  useEffect(() => {
+    const preventFileNavigation = (event: DragEvent) => {
+      if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
+    };
+    window.addEventListener("dragover", preventFileNavigation);
+    window.addEventListener("drop", preventFileNavigation);
+    return () => {
+      window.removeEventListener("dragover", preventFileNavigation);
+      window.removeEventListener("drop", preventFileNavigation);
+    };
+  }, []);
 
   useEffect(() => {
     const reportOffline = () => getBridge().reportNetworkChange?.(false);
@@ -147,33 +172,36 @@ export function App({ initialSplash }: { initialSplash?: "show" | "skip" }) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [dispatchEditor]);
 
-  const handleProjectAction = useCallback(async (action: "new" | "open") => {
-    const bridge = getBridge();
-    if (action === "new") {
-      try { const created = await bridge.createProject();
-      setEditor(createEditorHistory(created));
-      setSectionRequest({ section: "properties" });
-      setStatus(t.newProjectNotSaved);
-      return; } catch (error) { reportError("New project", error); return; }
-    }
-    try { const result = await bridge.openProject();
-    if (result.status === "ok") {
-      setEditor(createEditorHistory(result.project));
-      setSectionRequest({ section: "properties" });
-      setStatus(result.recoveredFrom && result.recoveredFrom !== "primary" ? `Recovered ${result.fileName ?? "project"} from ${result.recoveredFrom}` : `Opened ${result.fileName ?? "project"}`);
-    } else if (result.status === "error") reportError("Open project", new Error(result.message));
-    } catch (error) { reportError("Open project", error); }
-  }, [reportError, t.newProjectNotSaved]);
+  const runFileAction = useCallback(async (label: string, action: () => Promise<void>) => {
+    if (fileActionActive.current) return;
+    fileActionActive.current = true;
+    try { await action(); }
+    catch (error) { reportError(label, error); }
+    finally { fileActionActive.current = false; }
+  }, [reportError]);
 
-  const handleSave = useCallback(async (saveAs: boolean) => {
-    if (!project) return;
-    try { const result = await (saveAs ? getBridge().saveProjectAs(project) : getBridge().saveProject(project));
+  const handleProjectAction = useCallback((action: "new" | "open", file?: File) => runFileAction(action === "new" ? t.newProject : t.openProject, async () => {
+    const bridge = getBridge();
+    const result = action === "open" ? await bridge.openProject(file) : undefined;
+    if (result?.status === "cancelled") return;
+    if (result?.status === "error") throw new Error(result.message);
+    const next = result?.project ?? await bridge.createProject();
+    savedProject.current = next;
+    setEditor(createEditorHistory(next));
+    setCanvasView(current => current + 1);
+    setImportReport(null);
+    setLaserFeedback(undefined);
+    setSectionRequest({ section: "properties" });
+    setStatus(result ? (result.recoveredFrom === "primary" ? result.fileName : `${result.fileName ?? next.name} · ${result.recoveredFrom}`) : t.newProjectNotSaved);
+  }), [runFileAction, t.newProject, t.newProjectNotSaved, t.openProject]);
+
+  const handleSave = useCallback((saveAs: boolean) => runFileAction(saveAs ? t.saveAs : t.save, async () => {
+    const result = await (saveAs ? getBridge().saveProjectAs(project) : getBridge().saveProject(project));
     if (result.status === "ok") {
-      setEditor((current) => current ? { ...current, present: { ...current.present, project: result.project } } : createEditorHistory(result.project));
+      savedProject.current = project;
       setStatus(`Saved ${result.fileName ?? "project"}`);
-    } else if (result.status === "error") reportError(saveAs ? "Save project as" : "Save project", new Error(result.message));
-    } catch (error) { reportError(saveAs ? "Save project as" : "Save project", error); }
-  }, [project, reportError]);
+    } else if (result.status === "error") throw new Error(result.message);
+  }), [project, runFileAction, t.save, t.saveAs]);
 
   const handleRename = useCallback((name: string) => {
     setEditor((current) => current ? reduceEditor(current, { type: "replace-project", project: { ...current.present.project, name } }) : current);
@@ -182,18 +210,34 @@ export function App({ initialSplash }: { initialSplash?: "show" | "skip" }) {
     setActiveTool(tool);
     if (tool === "text") setSectionRequest({ section: "properties" });
   }, []);
-  const handleImport = useCallback(async () => {
-    if (!editor) return;
-    try { const result = await getBridge().importDocument();
+  const handleImport = useCallback((file?: File, dropPosition?: { x: number; y: number }) => runFileAction(t.import, async () => {
+    const result = await getBridge().importDocument(file);
     if (result.status === "ok") {
-      dispatchEditor({ type: "import", imported: result.imported });
+      dispatchEditor({ type: "import", imported: result.imported, dropPosition });
       setImportReport(result.imported.diagnostics.length ? result.imported : null);
       setSectionRequest({ section: "laser" });
       setLaserFeedback(undefined);
       setStatus(`${result.fileName} · ${result.imported.objects.length} ${t.objects}`);
-    } else if (result.status === "error") reportError("Import artwork", new Error(result.message));
-    } catch (error) { reportError("Import artwork", error); }
-  }, [dispatchEditor, editor, reportError, t.objects]);
+    } else if (result.status === "error") throw new Error(result.message);
+  }), [dispatchEditor, runFileAction, t.import, t.objects]);
+
+  const handleFileDrop = (files: File[], position: { x: number; y: number }) => {
+    if (fileActionActive.current) return;
+    const [file] = files;
+    if (files.length !== 1 || !file) {
+      reportError(t.dropFileOnCanvas, new Error(t.dropOneFile));
+      return;
+    }
+    const extension = fileExtension(file.name);
+    if (extension === "atomburn") {
+      if (project !== savedProject.current && !window.confirm(t.dropReplaceProject)) return;
+      void handleProjectAction("open", file);
+    } else if (ARTWORK_FILE_EXTENSIONS.includes(extension)) {
+      void handleImport(file, position);
+    } else {
+      reportError(t.dropFileOnCanvas, new Error(t.dropUnsupportedFile));
+    }
+  };
   const handleArtworkExport = useCallback(async (format: ArtworkExportFormat) => {
     if (!project) return;
     try {
@@ -215,7 +259,8 @@ export function App({ initialSplash }: { initialSplash?: "show" | "skip" }) {
     setLaserAction(action);
     setLaserFeedback(undefined);
     try {
-      const snapshot = await getBridge().executeProject(action, project);
+      const home = action === "start" ? { x: softwareHome.xMm, y: softwareHome.yMm } : undefined;
+      const snapshot = await getBridge().executeProject(action, project, home);
       setMachine(snapshot);
       setLaserFeedback({ text: action === "frame" ? t.frameComplete : t.jobComplete });
     } catch (error) {
@@ -269,7 +314,7 @@ export function App({ initialSplash }: { initialSplash?: "show" | "skip" }) {
         </WorkspaceMenuBar>
         <button className="about-button" type="button" onClick={() => setAboutOpen(true)}><Icon name="about"/>{t.about}</button>
       </header>
-      <div className="workspace workspace--fixed-inspector"><ToolRail activeTool={activeTool} onTool={handleTool} onHome={()=>void handleMachineAction({type:"home"})}/><CanvasStage key={activeTool} editor={editor} activeTool={activeTool} machineHome={{connected:machine.connected,xMm:softwareHome.xMm,yMm:softwareHome.yMm}} onAction={handleProjectAction} onCommand={dispatchEditor} t={t}/><div className="inspector-stack"><Inspector sectionRequest={sectionRequest} editor={editor} onRename={handleRename} onCommand={dispatchEditor} machine={machine} machineHome={softwareHome} onSetMachineHome={setSoftwareHome} onOpenMachine={()=>setMachineOpen(true)} onMachineAction={action=>void handleMachineAction(action)} onOpenPreview={() => setCamOpen(true)} onProjectAction={action => void handleProjectLaserAction(action)} laserAction={laserAction} laserFeedback={laserFeedback} t={t}/></div></div>
+      <div className="workspace workspace--fixed-inspector"><ToolRail activeTool={activeTool} onTool={handleTool} onHome={()=>void handleMachineAction({type:"home"})}/><CanvasStage key={`${canvasView}-${activeTool}`} editor={editor} activeTool={activeTool} machineHome={{connected:machine.connected,xMm:softwareHome.xMm,yMm:softwareHome.yMm}} onAction={handleProjectAction} onCommand={dispatchEditor} onFileDrop={handleFileDrop} t={t}/><div className="inspector-stack"><Inspector sectionRequest={sectionRequest} editor={editor} onRename={handleRename} onCommand={dispatchEditor} machine={machine} machineHome={softwareHome} onSetMachineHome={setSoftwareHome} onOpenMachine={()=>setMachineOpen(true)} onMachineAction={action=>void handleMachineAction(action)} onOpenPreview={() => setCamOpen(true)} onProjectAction={action => void handleProjectLaserAction(action)} laserAction={laserAction} laserFeedback={laserFeedback} t={t}/></div></div>
       <footer className="status-bar"><span>{status ?? t.newProjectNotSaved}</span><span className="status-bar__version">ATOMburn {appInfo.version}</span></footer>
       {aboutOpen ? <AboutDialog info={appInfo} onClose={() => setAboutOpen(false)}/> : null}
       {errorReport ? <ErrorDialog report={errorReport} info={appInfo} onClose={() => setErrorReport(undefined)}/> : null}
@@ -279,7 +324,7 @@ export function App({ initialSplash }: { initialSplash?: "show" | "skip" }) {
         {importReport ? <ImportReportDialog imported={importReport} onClose={() => setImportReport(null)}/> : null}
         {camOpen&&project?<CamPreviewDialog project={{ ...project, operations: laserOperations(project) }} onClose={()=>setCamOpen(false)} onStatus={setStatus}/>:null}
         {cameraCalibrationOpen ? <CameraCalibrationPanel onClose={() => setCameraCalibrationOpen(false)} /> : null}
-        {traceOpen && selectedRaster ? <TraceImageDialog raster={selectedRaster} onClose={() => setTraceOpen(false)} onApply={(paths, deleteSource) => { dispatchEditor({ type: "trace-raster", sourceObjectId: selectedRaster.id, paths, deleteSource }); setTraceOpen(false); setStatus(`${paths.length} traced vector paths created`); }} t={t} /> : null}
+        {traceOpen && selectedRaster ? <TraceImageDialog raster={selectedRaster} onClose={() => setTraceOpen(false)} onApply={(paths, deleteSource) => { dispatchEditor({ type: "trace-raster", sourceObjectId: selectedRaster.id, paths, deleteSource }); setTraceOpen(false); setStatus(`${paths.length} ${t.traceApplied}`); }} t={t} /> : null}
       </Suspense>
       <Splash visible={splashVisible}/>
     </div>

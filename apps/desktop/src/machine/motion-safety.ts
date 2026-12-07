@@ -1,6 +1,7 @@
 export interface Position2D { x: number; y: number; }
 export interface WorkspaceBounds { width: number; height: number; minX?: number; minY?: number; }
 export type JogDirection = "x+" | "x-" | "y+" | "y-" | "x+y+" | "x-y+" | "x+y-" | "x-y-";
+export const SOFTWARE_HOME_MIN_MM = 1;
 
 const finitePositive = (value: number, label: string) => {
   if (!Number.isFinite(value) || value <= 0) throw new Error(`${label} must be finite and positive.`);

@@ -1,4 +1,4 @@
-# ATOMburn 0.50.0
+# ATOMburn 0.55.0
 
 ATOMburn is a private Windows application for preparing, simulating, and
 executing laser jobs on exactly one device chain: **Windows PC -> Wi-Fi ->
@@ -14,13 +14,16 @@ the production app locally. Options **3** and **4** run offline checks.
 1. ATOMburn attempts to connect to the configured LaserCam when the desktop
    app opens. The laser controls show the GRBL state. Use **Connect laser**
    to retry if needed, or **Device** to review connection settings.
-2. Import an SVG and position it on the canvas. The import keeps existing
-   layers and adds a vector layer with a line operation at 0% power.
+2. Drag an SVG from Windows Explorer onto the work area or choose
+   **Project → Import**. The import keeps existing layers and adds a vector
+   layer with a line operation at 0% power.
 3. Use **Frame** to check the bounding rectangle of the visible, enabled
    operations with the laser off, or go straight to the layer settings.
 4. In **Layers**, set power, speed, and passes. Select **Start laser** in the
    controls below. ATOMburn sends the job to GRBL, displays progress, and
-   waits for the controller to return to **Idle**.
+   waits for the controller to return to **Idle**. The laser head then
+   returns with the laser off to the software home set under **Move**.
+   The standard home position is X1/Y1 mm.
 
 Framing and starting are independent actions available with an idle
 controller and a valid job. A reference run is available under **Move**
@@ -35,10 +38,19 @@ or fill operation from the **Layers** panel.
 
 ### Projects, imports, and editing
 
+- Drag one file from Windows Explorer onto the grid. An `.atomburn` file
+  opens as a project and keeps its saved coordinates. If the current project
+  has unsaved changes, ATOMburn asks before replacing it.
+- Dropped artwork such as SVG, PNG, or JPEG is added to the current project
+  around the drop point at its original scale. Artwork that fits is kept
+  inside the grid. Larger artwork can extend beyond the work area.
 - Create, open, save, and save-as V3 `.atomburn` projects with legacy-version
   migration and recovery from backup or recovery copies.
 - Import SVG/SVGZ, DXF, CDR, LightBurn `.lbrn`/`.lbrn2`, PNG, JPEG, and BMP
   files, while preserving layers and reporting unsupported or malformed content.
+- Trace raster outlines, transparency, or sketches with a live contour preview
+  and optional selection area. Applying the trace creates a vector layer at the
+  original image position and scale. The source image can be kept or removed.
 - Export visible artwork as millimetre SVG or DXF, or as a 1 mm-extruded ASCII
   STL mesh for closed vector contours.
 - Edit a 400 × 400 mm canvas with millimetre scales above and below the
@@ -72,9 +84,10 @@ or fill operation from the **Layers** panel.
 
 ### Camera, connection, and machine control
 
-- View the full LaserCam V2 snapshot in the **Camera** section, pause or reload
-  it, or open a larger view. The camera has its own stale and offline status
-  and a software-stop control.
+- View the LaserCam V2 MJPEG stream in **Camera**, pause it, or open a
+  larger view. When streaming is unavailable, the app requests a snapshot
+  each second. If the camera is offline, an illustration appears while the
+  app retries automatically. A software-stop control remains available.
 - Export printable lens and bed-alignment targets; capture eight lens-target
   views, detect the 44 circles, calculate lens distortion, and persist the
   resulting camera calibration.

@@ -18,11 +18,10 @@
 }
 
 .trace-dialog__header h2 {
-  margin: 4px 0 0;
+  margin: 0;
   font-size: 20px;
 }
 
-.trace-dialog__eyebrow,
 .trace-dialog__count {
   color: var(--text-muted);
   font: 500 11px/1 "Cascadia Mono", monospace;
@@ -39,30 +38,46 @@
 
 .trace-preview {
   position: relative;
-  min-height: 340px;
+  height: clamp(260px, 55vh, 500px);
   overflow: hidden;
   border: 1px solid #33434c;
   background: #0b1116;
 }
 
-.trace-preview img,
 .trace-preview svg {
-  position: absolute;
-  inset: 0;
+  display: block;
   width: 100%;
   height: 100%;
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
 }
 
-.trace-preview img {
-  object-fit: contain;
-  opacity: .42;
-}
-
-.trace-preview__path {
+.trace-preview__path,
+.trace-preview__points,
+.trace-preview__boundary {
   fill: none;
-  stroke: #d17cff;
-  stroke-width: .55;
   vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+
+.trace-preview__path { stroke: #d54dff; stroke-width: 1.25; }
+.trace-preview__points { stroke: #fff; stroke-width: 3; stroke-linecap: round; }
+.trace-preview__boundary { stroke: #61ddff; stroke-width: 1.5; stroke-dasharray: 6 4; }
+
+.trace-preview__controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin-top: 10px;
+  font-size: 12px;
+}
+
+.trace-preview__controls label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
 }
 
 .trace-preview__busy {
@@ -138,7 +153,8 @@
   border-bottom: 0;
 }
 
-.trace-dialog__actions button {
+.trace-dialog__actions button,
+.trace-preview__controls button {
   border: 1px solid #3c5967;
   border-radius: 3px;
   background: #1a2b34;
@@ -146,7 +162,8 @@
   cursor: pointer;
 }
 
-.trace-dialog__actions button:disabled {
+.trace-dialog__actions button:disabled,
+.trace-preview__controls button:disabled {
   cursor: not-allowed;
   opacity: .45;
 }
@@ -162,7 +179,4 @@
     grid-template-columns: 1fr;
   }
 
-  .trace-preview {
-    min-height: 260px;
-  }
 }

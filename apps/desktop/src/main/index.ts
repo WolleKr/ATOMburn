@@ -1,10 +1,11 @@
-import { basename, dirname, join } from "node:path";
-import { copyFile, readFile, writeFile } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join } from "node:path";
+import { copyFile, readFile, stat, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { app, BrowserWindow, clipboard, dialog, ipcMain, powerMonitor, shell } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, powerMonitor, shell, type WebContents } from "electron";
 import { ConnectionCoordinator } from "../connectivity/connection-coordinator.js";
 import { serializeDiagnosticExport } from "../connectivity/diagnostic-export.js";
 import { fetchMjpegFrame } from "../connectivity/camera-client.js";
+import { watchCameraPreview } from "../connectivity/camera-preview.js";
 import { runReadOnlyDiagnostics } from "../connectivity/diagnostics.js";
 import { DirectSerialTransport, NativeSerialAdapter } from "../connectivity/serial-transport.js";
 import { LaserCamTcpTransport } from "../connectivity/tcp-transport.js";
@@ -15,12 +16,14 @@ import type { LensCalibration } from "../domain/camera-lens-calibration.js";
 import type { LensCalibrationCaptureSet } from "../domain/camera-lens-capture.js";
 import { SessionRecoveryPolicy, type RecoveryFault } from "../domain/session-recovery.js";
 import { importDocument } from "../importers/import-document.js";
+import { ARTWORK_FILE_EXTENSIONS, fileExtension, RASTER_FILE_EXTENSIONS, VECTOR_FILE_EXTENSIONS } from "../domain/artwork-files.js";
 import { exportDocument, type ArtworkExportFormat } from "../exporters/export-document.js";
 import { convertCdrToSvg } from "./cdr-importer.js";
 import { traceRasterImage } from "./image-trace.js";
 import { parseGeneratedGrbl } from "../cam/line-cam.js";
 import { MachineController, type MachineAction } from "../machine/machine-controller.js";
-import type { AppInfo, CameraRequest, CameraResult, DiagnosticExportRequest, DiagnosticResult, DiagnosticTarget, ErrorIssueDraft, ExportActionResult, ImportActionResult, IssueHandoffResult, LocalDeviceProfile, MaterialLibraryActionResult, ProjectActionResult, SafetyAcknowledgement } from "../shared/contracts.js";
+import type { Position2D } from "../machine/motion-safety.js";
+import type { AppInfo, CameraPreviewUpdate, CameraRequest, CameraResult, DiagnosticExportRequest, DiagnosticResult, DiagnosticTarget, ErrorIssueDraft, ExportActionResult, ImportActionResult, IssueHandoffResult, LocalDeviceProfile, MaterialLibraryActionResult, ProjectActionResult, SafetyAcknowledgement } from "../shared/contracts.js";
 import { loadDeviceProfile, saveDeviceProfile } from "./device-profile-store.js";
 import { clearCameraCalibration, loadCameraCalibration, saveCameraCalibration } from "./camera-calibration-store.js";
 import { clearCameraLensCalibration, loadCameraLensCalibration, saveCameraLensCalibration } from "./camera-lens-calibration-store.js";
@@ -41,6 +44,27 @@ let activeMaterialLibraryPath: string | undefined;
 const serialAdapter = new NativeSerialAdapter();
 const connectionCoordinator = new ConnectionCoordinator();
 const deviceProfilePath = () => join(app.getPath("userData"), "device-profile.json");
+let cameraPreview: { sender: WebContents; id: number; controller: AbortController } | undefined;
+
+function stopCameraPreview(): void {
+  cameraPreview?.controller.abort();
+  cameraPreview = undefined;
+}
+
+function startCameraPreview(sender: WebContents, id: number, profile = loadDeviceProfile(deviceProfilePath())): void {
+  stopCameraPreview();
+  const controller = new AbortController();
+  cameraPreview = { sender, id, controller };
+  const publish = (update: CameraPreviewUpdate) => {
+    if (!controller.signal.aborted && !sender.isDestroyed()) {
+      sender.send("connectivity:camera-preview-update", id, update);
+    }
+  };
+  void profile.then(device => {
+    if (controller.signal.aborted) return;
+    return watchCameraPreview({ host: device.host, path: device.cameraPath }, controller.signal, publish);
+  }).catch(() => publish({ status: "offline" }));
+}
 const cameraCalibrationPath = () => join(app.getPath("userData"), "camera-calibration.json");
 const cameraLensCalibrationPath = () => join(app.getPath("userData"), "camera-lens-calibration.json");
 const cameraLensCapturesPath = () => join(app.getPath("userData"), "camera-lens-captures.json");
@@ -116,6 +140,7 @@ function createWindow(): void {
   });
   mainWindow.webContents.on("will-attach-webview", (event) => event.preventDefault());
   mainWindow.webContents.on("render-process-gone", (_event, details) => {
+    stopCameraPreview();
     interruptMachineSession("renderer-crash", `Renderer process ended: ${details.reason}.`);
   });
 
@@ -130,6 +155,7 @@ function createWindow(): void {
   }, 5_000);
 
   mainWindow.on("closed", () => {
+    stopCameraPreview();
     mainWindow = null;
     void disconnectMachineSession();
   });
@@ -175,16 +201,30 @@ ipcMain.handle("project:create", (event, name?: unknown): ProjectDocument => {
   return createProject(typeof name === "string" ? name : undefined);
 });
 
-ipcMain.handle("project:open", async (event): Promise<ProjectActionResult> => {
+async function validateDroppedPath(path: unknown, extensions: readonly string[]): Promise<string> {
+  if (typeof path !== "string" || !isAbsolute(path) || !extensions.includes(fileExtension(basename(path)))) {
+    throw new Error("Drop a supported file from the file manager.");
+  }
+  if (!(await stat(path)).isFile()) throw new Error("The dropped item is not a file.");
+  return path;
+}
+
+ipcMain.handle("project:open", async (event, droppedPath?: unknown): Promise<ProjectActionResult> => {
   if (!isMainRenderer(event.sender.id) || !mainWindow) throw new Error("Untrusted IPC sender.");
-  const saved = await preferences();
-  const selection = await dialog.showOpenDialog(mainWindow, { defaultPath: await existingDirectory(saved.lastProjectDirectory, app.getPath("documents")), properties: ["openFile"], filters: [{ name: "ATOMburn project", extensions: ["atomburn"] }] });
-  if (selection.canceled || !selection.filePaths[0]) return { status: "cancelled" };
   try {
-    const loaded = await loadProjectFile(selection.filePaths[0]);
-    activeProjectPath = selection.filePaths[0];
-    await rememberDirectory("lastProjectDirectory", activeProjectPath);
-    return { status: "ok", project: loaded.project, fileName: basename(activeProjectPath), recoveredFrom: loaded.recoveredFrom };
+    let path: string;
+    if (droppedPath === undefined) {
+      const saved = await preferences();
+      const selection = await dialog.showOpenDialog(mainWindow, { defaultPath: await existingDirectory(saved.lastProjectDirectory, app.getPath("documents")), properties: ["openFile"], filters: [{ name: "ATOMburn project", extensions: ["atomburn"] }] });
+      if (selection.canceled || !selection.filePaths[0]) return { status: "cancelled" };
+      path = selection.filePaths[0];
+    } else {
+      path = await validateDroppedPath(droppedPath, ["atomburn"]);
+    }
+    const loaded = await loadProjectFile(path);
+    await rememberDirectory("lastProjectDirectory", path);
+    activeProjectPath = path;
+    return { status: "ok", project: loaded.project, fileName: basename(path), recoveredFrom: loaded.recoveredFrom };
   } catch (error) { return safeError(error); }
 });
 
@@ -212,18 +252,23 @@ async function saveFromRenderer(senderId: number, input: unknown, saveAs: boolea
 
 ipcMain.handle("project:save", (event, project: unknown) => saveFromRenderer(event.sender.id, project, false));
 ipcMain.handle("project:save-as", (event, project: unknown) => saveFromRenderer(event.sender.id, project, true));
-ipcMain.handle("project:import", async (event): Promise<ImportActionResult> => {
+ipcMain.handle("project:import", async (event, droppedPath?: unknown): Promise<ImportActionResult> => {
   if (!isMainRenderer(event.sender.id) || !mainWindow) throw new Error("Untrusted IPC sender.");
-  const saved = await preferences();
-  const selection = await dialog.showOpenDialog(mainWindow, { defaultPath: await existingDirectory(saved.lastImportDirectory, app.getPath("documents")), properties: ["openFile"], filters: [
-    { name: "Supported artwork", extensions: ["svg", "svgz", "dxf", "cdr", "lbrn", "lbrn2", "png", "jpg", "jpeg", "bmp"] },
-    { name: "Vector artwork", extensions: ["svg", "svgz", "dxf", "cdr", "lbrn", "lbrn2"] },
-    { name: "Raster images", extensions: ["png", "jpg", "jpeg", "bmp"] }
-  ] });
-  if (selection.canceled || !selection.filePaths[0]) return { status: "cancelled" };
   try {
-    const path = selection.filePaths[0];
-    const extension = path.toLowerCase().split(".").pop() ?? "";
+    let path: string;
+    if (droppedPath === undefined) {
+      const saved = await preferences();
+      const selection = await dialog.showOpenDialog(mainWindow, { defaultPath: await existingDirectory(saved.lastImportDirectory, app.getPath("documents")), properties: ["openFile"], filters: [
+        { name: "Supported artwork", extensions: [...ARTWORK_FILE_EXTENSIONS] },
+        { name: "Vector artwork", extensions: [...VECTOR_FILE_EXTENSIONS] },
+        { name: "Raster images", extensions: [...RASTER_FILE_EXTENSIONS] }
+      ] });
+      if (selection.canceled || !selection.filePaths[0]) return { status: "cancelled" };
+      path = selection.filePaths[0];
+    } else {
+      path = await validateDroppedPath(droppedPath, ARTWORK_FILE_EXTENSIONS);
+    }
+    const extension = fileExtension(basename(path));
     let imported: Awaited<ReturnType<typeof importDocument>>;
     if (extension === "cdr") {
       const converted = await importDocument(`${basename(path)}.svg`, await convertCdrToSvg(path));
@@ -310,7 +355,14 @@ function hasGateBApproval(value: SafetyAcknowledgement): boolean { return value?
 
 ipcMain.handle("connectivity:list-serial", async (event) => { assertTrustedSender(event.sender.id); return serialAdapter.list(); });
 ipcMain.handle("connectivity:get-profile", async (event) => { assertTrustedSender(event.sender.id); return loadDeviceProfile(deviceProfilePath()); });
-ipcMain.handle("connectivity:save-profile", async (event, profile: LocalDeviceProfile) => { assertTrustedSender(event.sender.id); return saveDeviceProfile(deviceProfilePath(), profile); });
+ipcMain.handle("connectivity:save-profile", async (event, profile: LocalDeviceProfile) => {
+  assertTrustedSender(event.sender.id);
+  const saved = await saveDeviceProfile(deviceProfilePath(), profile);
+  if (cameraPreview) {
+    startCameraPreview(cameraPreview.sender, cameraPreview.id, Promise.resolve(saved));
+  }
+  return saved;
+});
 ipcMain.handle("camera-calibration:get", async (event): Promise<Calibration | undefined> => { assertTrustedSender(event.sender.id); return loadCameraCalibration(cameraCalibrationPath()); });
 ipcMain.handle("camera-calibration:save", async (event, calibration: Calibration): Promise<Calibration> => { assertTrustedSender(event.sender.id); return saveCameraCalibration(cameraCalibrationPath(), calibration); });
 ipcMain.handle("camera-calibration:clear", async (event): Promise<void> => { assertTrustedSender(event.sender.id); await clearCameraCalibration(cameraCalibrationPath()); });
@@ -346,6 +398,12 @@ ipcMain.handle("connectivity:camera-frame", async (event, input: CameraRequest):
     const frame = await fetchMjpegFrame({ host: String(input?.host ?? ""), path: "/images/snapshot0.jpg", username: typeof input?.username === "string" ? input.username : undefined, password: typeof input?.password === "string" ? input.password : undefined });
     return { status: "ok", dataUrl: `data:${frame.contentType};base64,${Buffer.from(frame.bytes).toString("base64")}` };
   } catch (error) { return { status: "error", message: error instanceof Error ? error.message : "Camera failed." }; }
+});
+
+ipcMain.on("connectivity:camera-preview", (event, id: number, enabled: boolean) => {
+  if (!isMainRenderer(event.sender.id) || !Number.isSafeInteger(id) || typeof enabled !== "boolean") return;
+  if (enabled) startCameraPreview(event.sender, id);
+  else if (cameraPreview?.id === id) stopCameraPreview();
 });
 
 ipcMain.handle("connectivity:read-only-diagnostics", async (event, target: DiagnosticTarget, acknowledgement: SafetyAcknowledgement): Promise<DiagnosticResult> => {
@@ -437,6 +495,7 @@ ipcMain.handle("machine:action", async (event, action: MachineAction) => {
     return snapshot;
   } catch (error) {
     if (home) log("warn", "machine.home", "Reference run failed.", { detail: error instanceof Error ? error.message : "Unknown error" });
+    if (action.type === "move-to") log("warn", "machine.move-to", "Positioning failed.", { detail: error instanceof Error ? error.message : "Unknown error" });
     if (controller === machineController) recordMachineFailure(error);
     throw error;
   }
@@ -459,7 +518,7 @@ ipcMain.handle("machine:disconnect", async (event) => {
   disconnectedMachineFault = undefined;
   await disconnectMachineSession();
 });
-ipcMain.handle("job:execute-project", async (event, action: unknown, project: unknown) => {
+ipcMain.handle("job:execute-project", async (event, action: unknown, project: unknown, softwareHome?: Position2D) => {
   assertTrustedSender(event.sender.id);
   if (action !== "frame" && action !== "start") throw new Error("Invalid laser job action.");
   const controller = machineController;
@@ -468,7 +527,9 @@ ipcMain.handle("job:execute-project", async (event, action: unknown, project: un
   try {
     if (!controller) throw new Error("Zuerst den Laser verbinden.");
     recoveryPolicy.requireFreshIdle();
-    return await controller.executeProject(action, project);
+    const snapshot = await controller.executeProject(action, project, softwareHome);
+    if (action === "start") log("info", "job.project", "Laser job and return to software home completed.", { position: snapshot.position });
+    return snapshot;
   } catch (error) {
     log("warn", "job.project", "Project action failed.", { action, detail: error instanceof Error ? error.message : "Unknown error" });
     if (controller === machineController) recordMachineFailure(error);

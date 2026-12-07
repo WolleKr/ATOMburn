@@ -1,14 +1,17 @@
-import { contextBridge, ipcRenderer } from "electron";
+import { contextBridge, ipcRenderer, webUtils } from "electron";
 import type { ProjectDocument } from "../domain/project.js";
 import type { ArtworkExportFormat } from "../exporters/export-document.js";
 import type { Calibration } from "../domain/camera-calibration.js";
 import type { LensCalibration } from "../domain/camera-lens-calibration.js";
 import type { LensCalibrationCaptureSet } from "../domain/camera-lens-capture.js";
 import type { MachineAction, ProjectLaserAction } from "../machine/machine-controller.js";
-import type { AtomBurnBridge, CameraRequest, DiagnosticExportRequest, DiagnosticTarget, ErrorIssueDraft, LocalDeviceProfile, MaterialLibraryActionResult, MotionSafetyAcknowledgement, SafetyAcknowledgement } from "../shared/contracts.js";
+import type { Position2D } from "../machine/motion-safety.js";
+import type { AtomBurnBridge, CameraPreviewUpdate, CameraRequest, DiagnosticExportRequest, DiagnosticTarget, ErrorIssueDraft, LocalDeviceProfile, MaterialLibraryActionResult, MotionSafetyAcknowledgement, SafetyAcknowledgement } from "../shared/contracts.js";
 import type { MaterialLibrary } from "../domain/material-library.js";
 import type { LogEntry } from "../shared/logging.js";
 import type { ImageTraceRequest } from "../domain/image-trace.js";
+
+let cameraSubscriptionId = 0;
 
 const bridge: AtomBurnBridge = Object.freeze({
   getAppInfo: () => ipcRenderer.invoke("app:get-info"),
@@ -18,20 +21,32 @@ const bridge: AtomBurnBridge = Object.freeze({
   copyErrorDetails: (details: string) => ipcRenderer.invoke("app:copy-error-details", details),
   writeLog: (entry: LogEntry) => ipcRenderer.invoke("app:log", entry),
   createProject: (name?: string) => ipcRenderer.invoke("project:create", name),
-  openProject: () => ipcRenderer.invoke("project:open"),
+  openProject: (file?: File) => ipcRenderer.invoke("project:open", file ? webUtils.getPathForFile(file) : undefined),
   saveProject: (project: ProjectDocument) => ipcRenderer.invoke("project:save", project),
   saveProjectAs: (project: ProjectDocument) => ipcRenderer.invoke("project:save-as", project),
-  importDocument: () => ipcRenderer.invoke("project:import"),
+  importDocument: (file?: File) => ipcRenderer.invoke("project:import", file ? webUtils.getPathForFile(file) : undefined),
   exportArtwork: (project: ProjectDocument, format: ArtworkExportFormat) => ipcRenderer.invoke("artwork:export", project, format),
   traceImage: (request: ImageTraceRequest) => ipcRenderer.invoke("trace:image", request),
   openMaterialLibrary: () => ipcRenderer.invoke("material-library:open") as Promise<MaterialLibraryActionResult>,
   saveMaterialLibrary: (library:MaterialLibrary,saveAs:boolean) => ipcRenderer.invoke("material-library:save",library,saveAs) as Promise<MaterialLibraryActionResult>,
-  executeProject: (action: ProjectLaserAction, project: ProjectDocument) => ipcRenderer.invoke("job:execute-project", action, project),
+  executeProject: (action: ProjectLaserAction, project: ProjectDocument, softwareHome?: Position2D) => ipcRenderer.invoke("job:execute-project", action, project, softwareHome),
   exportGcode: (code: string, suggestedName: string) => ipcRenderer.invoke("cam:export", code, suggestedName),
   listSerialPorts: () => ipcRenderer.invoke("connectivity:list-serial"),
   runReadOnlyDiagnostics: (target: DiagnosticTarget, acknowledgement: SafetyAcknowledgement) => ipcRenderer.invoke("connectivity:read-only-diagnostics", target, acknowledgement),
   exportDiagnostics: (request: DiagnosticExportRequest) => ipcRenderer.invoke("connectivity:export-diagnostics", request),
   getCameraFrame: (request: CameraRequest) => ipcRenderer.invoke("connectivity:camera-frame", request),
+  watchCameraPreview: (onUpdate: (update: CameraPreviewUpdate) => void) => {
+    const subscriptionId = ++cameraSubscriptionId;
+    const listener = (_event: Electron.IpcRendererEvent, id: number, update: CameraPreviewUpdate) => {
+      if (id === subscriptionId) onUpdate(update);
+    };
+    ipcRenderer.on("connectivity:camera-preview-update", listener);
+    ipcRenderer.send("connectivity:camera-preview", subscriptionId, true);
+    return () => {
+      ipcRenderer.removeListener("connectivity:camera-preview-update", listener);
+      ipcRenderer.send("connectivity:camera-preview", subscriptionId, false);
+    };
+  },
   getDeviceProfile: () => ipcRenderer.invoke("connectivity:get-profile"),
   saveDeviceProfile: (profile: LocalDeviceProfile) => ipcRenderer.invoke("connectivity:save-profile", profile),
   getCameraCalibration: () => ipcRenderer.invoke("camera-calibration:get"),

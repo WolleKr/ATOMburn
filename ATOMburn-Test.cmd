@@ -35,7 +35,7 @@ echo ============================================================
 echo                    ATOMburn - Lokaler Test
 echo ============================================================
 echo.
-echo  Installierte Projektversion: ATOMburn 0.50.0.
+echo  Installierte Projektversion: ATOMburn 0.55.0.
 echo  Simulator und Gate A bleiben hardwarelos. Reale Hardware wird nur
 echo  nach ausdruecklicher Freigabe in den beaufsichtigten Dialogen verbunden.
 echo.

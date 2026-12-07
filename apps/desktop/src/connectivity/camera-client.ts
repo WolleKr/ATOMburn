@@ -1,10 +1,11 @@
 import { get } from "node:http";
+import { performance } from "node:perf_hooks";
 import { MjpegParser } from "./mjpeg-parser.js";
 
 export interface CameraProfile { host: string; port?: number; path?: string; username?: string; password?: string; timeoutMs?: number; }
 export interface CameraFrame { contentType: "image/jpeg"; bytes: Uint8Array; }
 
-export async function fetchMjpegFrame(profile: CameraProfile): Promise<CameraFrame> {
+export async function fetchMjpegFrame(profile: CameraProfile, signal?: AbortSignal): Promise<CameraFrame> {
   if (!profile.host.trim()) throw new Error("Camera host is required.");
   const parser = new MjpegParser();
   return new Promise<CameraFrame>((resolve, reject) => {
@@ -14,6 +15,7 @@ export async function fetchMjpegFrame(profile: CameraProfile): Promise<CameraFra
       hostname: profile.host,
       port: profile.port ?? 80,
       path: profile.path ?? "/images/snapshot0.jpg",
+      signal,
       headers: profile.username ? { Authorization: `Basic ${Buffer.from(`${profile.username}:${profile.password ?? ""}`).toString("base64")}` } : undefined
     }, (response) => {
       if (response.statusCode !== 200) { response.resume(); finishError(new Error(`Camera returned HTTP ${response.statusCode ?? "unknown"}.`)); return; }
@@ -43,5 +45,43 @@ export async function fetchMjpegFrame(profile: CameraProfile): Promise<CameraFra
     });
     request.setTimeout(profile.timeoutMs ?? 4_000, () => request.destroy(new Error("Camera frame timed out.")));
     request.on("error", finishError);
+  });
+}
+
+export async function readMjpegStream(profile: CameraProfile, signal: AbortSignal, onFrame: (frame: Buffer) => void): Promise<void> {
+  const parser = new MjpegParser();
+  return new Promise((resolve, reject) => {
+    let lastDelivered = -Infinity;
+    const request = get({
+      hostname: profile.host,
+      port: profile.port ?? 80,
+      path: "/ipcam/mjpeg.cgi",
+      signal
+    }, response => {
+      if (response.statusCode !== 200 || !/^multipart\//i.test(response.headers["content-type"] ?? "")) {
+        request.destroy(new Error("Camera MJPEG stream is unavailable."));
+        return;
+      }
+
+      response.on("data", (chunk: Buffer) => {
+        try {
+          const frame = parser.push(chunk).at(-1);
+          if (!frame) return;
+          deadline.refresh();
+          const now = performance.now();
+          if (now - lastDelivered < 75) return;
+          lastDelivered = now;
+          onFrame(frame);
+        } catch (error) {
+          request.destroy(error instanceof Error ? error : new Error("Invalid camera stream."));
+        }
+      });
+      response.on("error", reject);
+      response.on("close", resolve);
+    });
+
+    const deadline = setTimeout(() => request.destroy(new Error("Camera stream did not deliver a frame.")), profile.timeoutMs ?? 2_500);
+    request.on("error", reject);
+    request.on("close", () => { clearTimeout(deadline); resolve(); });
   });
 }

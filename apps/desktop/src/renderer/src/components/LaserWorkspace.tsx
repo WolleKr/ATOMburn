@@ -51,7 +51,7 @@ export function LaserWorkspace({
       <button type="button" disabled={!connected || machine?.pausing || machine?.projectAction === "frame" || (!held && !activeJob && !moving)} onClick={() => onMachineAction?.({ type: held ? "resume" : "hold" })}>{held ? t.resume : t.pause}</button>
       <button type="button" className="stop-button" disabled={!connected || (!busy && !moving && !activeJob)} onClick={() => onMachineAction?.({ type: "abort" })}>{t.stop}</button>
     </div>
-    {busy && <p id={statusId} role="status">{(pending ?? machine?.projectAction) === "frame" ? t.framingJob : t.runningJob}</p>}
+    {busy && <p id={statusId} role="status">{machine?.job?.returningHome ? t.returningHome : (pending ?? machine?.projectAction) === "frame" ? t.framingJob : t.runningJob}</p>}
     {busy && machine?.job && <progress aria-label={t.runningJob} value={machine.job.confirmedLines} max={machine.job.totalLines}/>}
     {feedback && !busy && <p role={feedback.error ? "alert" : "status"}>{feedback.text}</p>}
     {!busy && startDisabled && <div className="laser-start-requirements" role="status">

@@ -29,8 +29,10 @@ zulässigen Arbeitsbereich.
 Die Rahmenfahrt beginnt mit `M5` und verwendet begrenzte absolute
 Jog-Befehle. Für den Start erzeugt der Hauptprozess den G-Code aus dem
 Projekt, prüft Rahmen, Koordinaten und Controllergrenzen und sendet Zeilen
-einzeln mit GRBL-Bestätigung. Ein Auftrag ist abgeschlossen, wenn die
-Steuerung wieder `Idle` meldet.
+einzeln mit GRBL-Bestätigung. Nach erfolgreicher Laserarbeit wartet ATOMburn
+auf `Idle` und fährt mit ausgeschaltetem Laser zur unter **Bewegen**
+gespeicherten Software-Home-Position. Standard ist X1/Y1 mm. Die App meldet
+den Abschluss, wenn der Controller nach der Rückfahrt wieder `Idle` meldet.
 
 **Pause** hält den Auftrag an. **Fortsetzen** führt ihn in derselben
 Verbindung weiter. **Stopp** sendet Hold und Soft-Reset. Vor einem neuen

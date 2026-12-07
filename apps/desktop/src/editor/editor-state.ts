@@ -49,7 +49,7 @@ export type EditorCommand =
   | { type: "delete" }
   | { type: "copy" }
   | { type: "paste" }
-  | { type: "import"; imported: ImportedDocument }
+  | { type: "import"; imported: ImportedDocument; dropPosition?: { x: number; y: number } }
   | { type: "toggle-layer"; layerId: string }
   | { type: "delete-layer"; layerId: string }
   | { type: "set-layer-mode"; layerId: string; mode: "line" | "fill" | "image" }
@@ -226,24 +226,31 @@ function traceRaster(snapshot: EditorSnapshot, command: Extract<EditorCommand, {
   const layer = source ? snapshot.project.layers.find((candidate) => candidate.id === source.layerId) : undefined;
   if (!source || source.type !== "raster" || source.locked || !layer || layer.locked || !command.paths.length) return snapshot;
   if (command.paths.some((path) => path.pointsMm.length < 2 || path.pointsMm.length > 100_000 || path.pointsMm.some(([x, y]) => !Number.isFinite(x) || !Number.isFinite(y)))) return snapshot;
-  const used = new Set(snapshot.project.objects.map(({ id }) => id));
   const groupId = nextObjectId(snapshot.project.objects, "trace-group");
-  const objects = command.paths.map((path, index) => {
-    let id = `trace-${index + 1}`;
-    let suffix = 1;
-    while (used.has(id)) id = `trace-${index + 1}-${++suffix}`;
-    used.add(id);
-    return { id, name: `Trace ${index + 1}`, layerId: source.layerId, type: "path" as const, closed: path.closed, pointsMm: path.pointsMm.map(([x, y]) => [x, y] as [number, number]), transform: [...source.transform] as Transform, groupId };
-  });
-  const sourceIds = command.deleteSource ? new Set([source.id]) : new Set<string>();
-  return {
+  const layerId = "trace-layer";
+  const base = command.deleteSource ? {
+    ...snapshot,
     project: {
       ...snapshot.project,
-      objects: [...snapshot.project.objects.filter((object) => !sourceIds.has(object.id)), ...objects],
-      operations: snapshot.project.operations.map((operation) => ({ ...operation, objectIds: operation.objectIds.filter((id) => !sourceIds.has(id)) }))
-    },
-    selectedIds: objects.map(({ id }) => id),
-    selectionOrder: objects.map(({ id }) => id)
+      objects: snapshot.project.objects.filter(object => object.id !== source.id),
+      operations: snapshot.project.operations.map(operation => ({
+        ...operation, objectIds: operation.objectIds.filter(id => id !== source.id)
+      }))
+    }
+  } : snapshot;
+  const imported = importIntoProject(base, {
+    format: "svg",
+    sourceName: source.name,
+    diagnostics: [],
+    layers: [{ id: layerId, name: `Trace · ${source.name}`.slice(0, 160), visible: layer.visible, locked: false }],
+    objects: command.paths.map((path, index) => ({
+      id: `trace-${index + 1}`, name: `Trace ${index + 1}`, layerId, type: "path",
+      closed: path.closed, pointsMm: path.pointsMm.map(([x, y]) => [x, y]), transform: [...source.transform], groupId
+    }))
+  });
+  return {
+    ...imported,
+    selectionOrder: imported.selectedIds
   };
 }
 
@@ -442,6 +449,30 @@ function importIntoProject(snapshot: EditorSnapshot, imported: ImportedDocument)
   return { project: { ...snapshot.project, layers: [...snapshot.project.layers, ...layers], objects: [...snapshot.project.objects, ...objects], operations }, selectedIds: objects.map(({ id }) => id) };
 }
 
+function placeDroppedArtwork(
+  imported: ImportedDocument,
+  position: { x: number; y: number },
+  machine: ProjectDocument["machine"]
+): ImportedDocument {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const object of imported.objects) {
+    for (const [x, y] of objectPoints(object)) {
+      minX = Math.min(minX, x);
+      minY = Math.min(minY, y);
+      maxX = Math.max(maxX, x);
+      maxY = Math.max(maxY, y);
+    }
+  }
+  if (![minX, minY, maxX, maxY, position.x, position.y].every(Number.isFinite)) return imported;
+
+  const place = (center: number, min: number, max: number, bed: number) => {
+    const size = max - min;
+    return Math.max(0, Math.min(bed - size, center - size / 2)) - min;
+  };
+  const translation: Transform = [1, 0, 0, 1, place(position.x, minX, maxX, machine.widthMm), place(position.y, minY, maxY, machine.heightMm)];
+  return { ...imported, objects: imported.objects.map(object => ({ ...object, transform: multiply(translation, object.transform) })) };
+}
+
 export function reduceEditor(history: EditorHistory, command: EditorCommand): EditorHistory {
   if (command.type === "undo") {
     const previous = history.past.at(-1);
@@ -523,7 +554,10 @@ export function reduceEditor(history: EditorHistory, command: EditorCommand): Ed
     return clipboard.length ? { ...history, clipboard } : history;
   }
   if (command.type === "paste") return commit(history, paste(history.present, history.clipboard));
-  if (command.type === "import") return commit(history, importIntoProject(history.present, command.imported));
+  if (command.type === "import") {
+    const imported = command.dropPosition ? placeDroppedArtwork(command.imported, command.dropPosition, history.present.project.machine) : command.imported;
+    return commit(history, importIntoProject(history.present, imported));
+  }
   if (command.type === "delete-layer") {
     const snapshot = history.present;
     const project = snapshot.project;

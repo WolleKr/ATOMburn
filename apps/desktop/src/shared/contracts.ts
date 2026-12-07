@@ -7,6 +7,7 @@ import type { LensCalibration } from "../domain/camera-lens-calibration.js";
 import type { LensCalibrationCaptureSet } from "../domain/camera-lens-capture.js";
 import type { MaterialLibrary } from "../domain/material-library.js";
 import type { MachineAction, MachineSnapshot, ProjectLaserAction } from "../machine/machine-controller.js";
+import type { Position2D } from "../machine/motion-safety.js";
 import type { LogEntry } from "./logging.js";
 
 export interface AppInfo {
@@ -29,6 +30,7 @@ export interface SerialPortSummary { path: string; manufacturer?: string; serial
 export interface CameraRequest { host: string; username?: string; password?: string; }
 export interface LocalDeviceProfile { host: string; tcpPort: number; cameraPath: "/images/snapshot0.jpg"; serialPath?: string; }
 export type CameraResult = { status: "ok"; dataUrl: string } | { status: "error"; message: string };
+export type CameraPreviewUpdate = { status: "stream" | "snapshot"; dataUrl: string } | { status: "offline" };
 
 export type ProjectActionResult =
   | { status: "cancelled" }
@@ -46,20 +48,21 @@ export interface AtomBurnBridge {
   copyErrorDetails?: (details: string) => Promise<void>;
   writeLog: (entry: LogEntry) => Promise<void>;
   createProject: (name?: string) => Promise<ProjectDocument>;
-  openProject: () => Promise<ProjectActionResult>;
+  openProject: (file?: File) => Promise<ProjectActionResult>;
   saveProject: (project: ProjectDocument) => Promise<ProjectActionResult>;
   saveProjectAs: (project: ProjectDocument) => Promise<ProjectActionResult>;
-  importDocument: () => Promise<ImportActionResult>;
+  importDocument: (file?: File) => Promise<ImportActionResult>;
   exportArtwork: (project: ProjectDocument, format: ArtworkExportFormat) => Promise<ExportActionResult>;
   traceImage: (request: ImageTraceRequest) => Promise<ImageTraceResult>;
   openMaterialLibrary: () => Promise<MaterialLibraryActionResult>;
   saveMaterialLibrary: (library: MaterialLibrary, saveAs: boolean) => Promise<MaterialLibraryActionResult>;
-  executeProject: (action: ProjectLaserAction, project: ProjectDocument) => Promise<MachineSnapshot>;
+  executeProject: (action: ProjectLaserAction, project: ProjectDocument, softwareHome?: Position2D) => Promise<MachineSnapshot>;
   exportGcode: (code: string, suggestedName: string) => Promise<ExportActionResult>;
   listSerialPorts: () => Promise<SerialPortSummary[]>;
   runReadOnlyDiagnostics: (target: DiagnosticTarget, acknowledgement: SafetyAcknowledgement) => Promise<DiagnosticResult>;
   exportDiagnostics?: (request: DiagnosticExportRequest) => Promise<ExportActionResult>;
   getCameraFrame: (request: CameraRequest) => Promise<CameraResult>;
+  watchCameraPreview: (onUpdate: (update: CameraPreviewUpdate) => void) => () => void;
   getDeviceProfile: () => Promise<LocalDeviceProfile>;
   saveDeviceProfile: (profile: LocalDeviceProfile) => Promise<LocalDeviceProfile>;
   getCameraCalibration: () => Promise<Calibration | undefined>;

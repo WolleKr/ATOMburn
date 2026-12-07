@@ -7,9 +7,11 @@ export type TranslationKey =
   | "project" | "newProject" | "openProject" | "save" | "saveAs" | "import" | "exportSvg" | "exportDxf" | "exportStl"
   | "undo" | "redo" | "previewExport" | "arrange" | "machine" | "device"
   | "motion" | "camera" | "workspaceCamera" | "calibration"
+  | "cameraConnecting" | "cameraLive" | "cameraSnapshots" | "cameraOffline" | "cameraPaused" | "cameraImage" | "cameraIllustration" | "cameraEnlarge"
   | "laserTools" | "materialLibrary" | "settings"
   | "laserPanel" | "laserConnection" | "connectLaser" | "disconnectLaser" | "close" | "laserOffline" | "usbFallback" | "laserSupervision" | "frameJob" | "startLaser" | "pause" | "resume" | "stop" | "homeLaser" | "assignLaserLayers" | "traceRasterFirst" | "setLaserPower" | "framingJob" | "runningJob" | "frameComplete" | "jobComplete" | "laserStopped"
   | "laserNeedsConnection" | "laserNeedsHoming" | "laserNeedsIdle"
+  | "returningHome"
   | "language" | "systemDefault" | "english" | "german" | "about"
   | "languageSystem" | "properties" | "layers" | "move" | "inspector" | "projectName" | "workArea"
   | "objects" | "selected" | "layer" | "layersCount" | "processPalette" | "mode" | "speedPower"
@@ -22,7 +24,9 @@ export type TranslationKey =
   | "editorActions" | "layerColors" | "newProjectNotSaved"
   | "trace" | "traceImage" | "traceMode" | "outlineTrace" | "transparencyTrace" | "sketchTrace"
   | "cutoff" | "threshold" | "ignoreLessThan" | "optimize" | "smoothness" | "deleteImageAfterTrace"
-  | "tracePreview" | "traceNoPaths" | "traceBusy" | "traceApply" | "traceCancel";
+  | "tracePreview" | "traceNoPaths" | "traceBusy" | "traceApply" | "traceCancel"
+  | "tracePaths" | "traceFadeImage" | "traceShowPoints" | "traceClearBoundary" | "traceApplied"
+  | "dropFileOnCanvas" | "dropOneFile" | "dropUnsupportedFile" | "dropReplaceProject";
 
 
 
@@ -36,6 +40,8 @@ const translations: Record<Language, Record<TranslationKey, string>> = {
     project: "Project", newProject: "New project", openProject: "Open project", save: "Save", saveAs: "Save as", import: "Import", exportSvg: "Export SVG", exportDxf: "Export DXF", exportStl: "Export STL (1 mm)",
     undo: "Undo", redo: "Redo", previewExport: "Preview & export", arrange: "Arrange", machine: "Machine", device: "Device", motion: "Motion",
     camera: "Camera", workspaceCamera: "Workspace camera", calibration: "Calibration", laserTools: "Laser tools", materialLibrary: "Material library", settings: "Settings", language: "Language",
+    cameraConnecting: "Connecting to camera…", cameraLive: "Live video", cameraSnapshots: "Snapshot · updates every second", cameraOffline: "Camera offline · reconnecting automatically", cameraPaused: "Camera paused", cameraImage: "Current LaserCam image", cameraIllustration: "Laser camera illustration", cameraEnlarge: "Enlarge view",
+    returningHome: "Returning to software home…",
     systemDefault: "System default", english: "English", german: "German", about: "About", languageSystem: "Language follows your system by default.",
     properties: "Properties", layers: "Layers", move: "Move", inspector: "Inspector", projectName: "Project name", workArea: "Work area",
     objects: "Objects", selected: "Selected", layer: "layer", layersCount: "layers", processPalette: "Process palette", mode: "Mode", speedPower: "Speed / power",
@@ -46,6 +52,8 @@ const translations: Record<Language, Record<TranslationKey, string>> = {
     straightText: "0 keeps the text straight; smaller radii are clamped to a valid arc.", radiusClamped: "Radius is clamped to half the shorter side.", rectangle: "Rectangle", cornerRadius: "Corner radius mm", radiusClampedShort: "Radius is clamped to half the shorter side.",
     emptyProject: "Empty project", createOrOpen: "Create a new project or open an existing file.", selectedCount: "selected", delete: "Delete", copy: "Copy", paste: "Paste", duplicate: "Duplicate", zoom: "Zoom", canvasZoom: "Canvas zoom", editorActions: "Editor actions", layerColors: "Layer colors", newProjectNotSaved: "New project · not saved",
     trace: "Trace", traceImage: "Trace image", traceMode: "Trace mode", outlineTrace: "Outline", transparencyTrace: "Transparency", sketchTrace: "Sketch / adaptive", cutoff: "Cutoff", threshold: "Threshold", ignoreLessThan: "Ignore less than (px)", optimize: "Optimize", smoothness: "Smoothness", deleteImageAfterTrace: "Delete image after trace", tracePreview: "Preview", traceNoPaths: "No vector paths found. Adjust the trace settings.", traceBusy: "Tracing…", traceApply: "Apply trace", traceCancel: "Cancel",
+    tracePaths: "paths", traceFadeImage: "Fade image", traceShowPoints: "Show points", traceClearBoundary: "Clear selection", traceApplied: "Vector paths created",
+    dropFileOnCanvas: "Drop a file on the canvas", dropOneFile: "Drop one file at a time.", dropUnsupportedFile: "Choose an ATOMburn project, an SVG, or another supported artwork file.", dropReplaceProject: "Discard unsaved changes and open the dropped project?",
   },
   de: {
     deleteLayer: "Ebene samt Objekten löschen",
@@ -56,6 +64,8 @@ const translations: Record<Language, Record<TranslationKey, string>> = {
     project: "Projekt", newProject: "Neues Projekt", openProject: "Projekt öffnen", save: "Speichern", saveAs: "Speichern unter", import: "Importieren", exportSvg: "SVG exportieren", exportDxf: "DXF exportieren", exportStl: "STL exportieren (1 mm)",
     undo: "Rückgängig", redo: "Wiederholen", previewExport: "Vorschau & Export", arrange: "Anordnen", machine: "Maschine", device: "Gerät", motion: "Bewegung",
     camera: "Kamera", workspaceCamera: "Arbeitsbereichskamera", calibration: "Kalibrierung", laserTools: "Laserwerkzeuge", materialLibrary: "Materialbibliothek", settings: "Einstellungen", language: "Sprache",
+    cameraConnecting: "Kamera wird verbunden …", cameraLive: "Livebild", cameraSnapshots: "Einzelbild · jede Sekunde aktualisiert", cameraOffline: "Kamera offline · Verbindung wird erneut versucht", cameraPaused: "Kamera pausiert", cameraImage: "Aktuelles LaserCam-Bild", cameraIllustration: "Illustration einer Laserkamera", cameraEnlarge: "Ansicht vergrößern",
+    returningHome: "Fährt zur Home-Position zurück …",
     systemDefault: "Systemstandard", english: "Englisch", german: "Deutsch", about: "Über", languageSystem: "Die Sprache folgt standardmäßig der Systemsprache.",
     properties: "Eigenschaften", layers: "Ebenen", move: "Bewegen", inspector: "Inspektor", projectName: "Projektname", workArea: "Arbeitsbereich",
     objects: "Objekte", selected: "Ausgewählt", layer: "Ebene", layersCount: "Ebenen", processPalette: "Prozesspalette", mode: "Modus", speedPower: "Geschwindigkeit / Leistung",
@@ -66,6 +76,8 @@ const translations: Record<Language, Record<TranslationKey, string>> = {
     straightText: "0 lässt den Text gerade; kleinere Radien werden auf einen gültigen Bogen begrenzt.", radiusClamped: "Der Radius wird auf die Hälfte der kürzeren Seite begrenzt.", rectangle: "Rechteck", cornerRadius: "Eckenradius mm", radiusClampedShort: "Der Radius wird auf die Hälfte der kürzeren Seite begrenzt.",
     emptyProject: "Leeres Projekt", createOrOpen: "Neues Projekt erstellen oder vorhandene Datei öffnen.", selectedCount: "ausgewählt", delete: "Löschen", copy: "Kopieren", paste: "Einfügen", duplicate: "Duplizieren", zoom: "Zoom", canvasZoom: "Canvas-Zoom", editorActions: "Editoraktionen", layerColors: "Ebenenfarben", newProjectNotSaved: "Neues Projekt · nicht gespeichert",
     trace: "Nachzeichnen", traceImage: "Bild nachzeichnen", traceMode: "Nachzeichnungsmodus", outlineTrace: "Kontur", transparencyTrace: "Transparenz", sketchTrace: "Skizze / adaptiv", cutoff: "Untere Schwelle", threshold: "Obere Schwelle", ignoreLessThan: "Kleiner als ignorieren (px)", optimize: "Optimierung", smoothness: "Glättung", deleteImageAfterTrace: "Bild nach dem Nachzeichnen löschen", tracePreview: "Vorschau", traceNoPaths: "Keine Vektorkonturen gefunden. Passe die Einstellungen an.", traceBusy: "Nachzeichnen…", traceApply: "Nachzeichnen übernehmen", traceCancel: "Abbrechen",
+    tracePaths: "Pfade", traceFadeImage: "Bild abdunkeln", traceShowPoints: "Knoten anzeigen", traceClearBoundary: "Ausschnitt zurücksetzen", traceApplied: "Vektorpfade erstellt",
+    dropFileOnCanvas: "Datei auf der Arbeitsfläche ablegen", dropOneFile: "Bitte jeweils eine Datei ablegen.", dropUnsupportedFile: "Wähle ein ATOMburn-Projekt, eine SVG oder eine andere unterstützte Grafikdatei.", dropReplaceProject: "Ungespeicherte Änderungen verwerfen und das abgelegte Projekt öffnen?",
   },
 };
 

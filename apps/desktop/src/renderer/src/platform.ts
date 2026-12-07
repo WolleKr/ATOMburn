@@ -13,7 +13,7 @@ let browserLensCaptures: LensCalibrationCaptureSet | undefined;
 const browserFallback: AtomBurnBridge = {
   getAppInfo: async (): Promise<AppInfo> => ({
     name: "ATOMburn",
-    version: "0.50.0-dev",
+    version: "0.55.0-dev",
     platform: "Browser preview",
     architecture: "web",
   }),
@@ -37,6 +37,10 @@ const browserFallback: AtomBurnBridge = {
   runReadOnlyDiagnostics: async () => ({ status: { camera: "offline", bridge: "disconnected", grbl: "error", detail: "Hardware diagnostics are unavailable in browser preview." }, transcript: [] }),
   exportDiagnostics: async () => ({ status: "ok", fileName: "ATOMburn-diagnostics.json" }),
   getCameraFrame: async () => ({ status: "error", message: "Camera is unavailable in browser preview." }),
+  watchCameraPreview: (onUpdate) => {
+    const timer = window.setTimeout(() => onUpdate({ status: "offline" }), 0);
+    return () => window.clearTimeout(timer);
+  },
   getDeviceProfile: async () => ({ host: "192.168.178.71", tcpPort: 23, cameraPath: "/images/snapshot0.jpg" }),
   saveDeviceProfile: async (profile) => profile,
   getCameraCalibration: async () => browserCalibration,

@@ -94,8 +94,45 @@ describe("project laser workflow", () => {
     expect(sent).toContain("M4 S115");
     expect(sent.filter(line => line.startsWith("G1 "))).toHaveLength(4);
     expect(sent.filter(line => line.startsWith("G1 ")).every(line => line.endsWith("F1300"))).toBe(true);
-    expect(sent.slice(-4)).toEqual(["S0", "M5", "S0", "?"]);
+    expect(sent.slice(-6)).toEqual(["S0", "M5", "S0", "?", "$J=G90 G21 X1 Y1 F1000", "?"]);
     expect(result.job).toMatchObject({ state: "completed", confirmedLines: result.job?.totalLines });
+  });
+
+  it("uses the saved home position and waits for GRBL to finish the return", async () => {
+    const project = await poweredProject();
+    const { transport, controller } = await connectedMachine();
+    const write = transport.write.bind(transport);
+    let remainingJogReports = 2;
+    vi.spyOn(transport, "write").mockImplementation(async bytes => {
+      if (bytes[0] === 63 && commands(transport).includes("$J=G90 G21 X17 Y24 F1000") && remainingJogReports > 0) {
+        expect(controller.snapshot().job).toMatchObject({ state: "running", returningHome: true });
+        remainingJogReports--;
+        transport.emitLine("<Jog|WPos:10,12,0|FS:500,0>");
+      } else {
+        await write(bytes);
+      }
+    });
+    const result = await controller.executeProject("start", project, { x: 17, y: 24 });
+    expect(remainingJogReports).toBe(0);
+    expect(result.job?.state).toBe("completed");
+    expect(commands(transport)).not.toContain("$H");
+  });
+
+  it("rejects a home outside the live controller bounds before cutting", async () => {
+    const { transport, controller } = await connectedMachine({ settings: { 130: 100 } });
+    await expect(controller.executeProject("start", await poweredProject(), { x: 110, y: 20 })).rejects.toThrow("Software-Home prüfen");
+    expect(commands(transport).some(line => /^(\$J=|G[01] |M4 )/.test(line))).toBe(false);
+  });
+
+  it("reports a rejected home movement separately from the finished laser work", async () => {
+    const { transport, controller } = await connectedMachine();
+    const write = transport.write.bind(transport);
+    vi.spyOn(transport, "write").mockImplementation(async bytes => {
+      if (new TextDecoder().decode(bytes).startsWith("$J=")) transport.emitLine("ALARM:2");
+      else await write(bytes);
+    });
+    await expect(controller.executeProject("start", await poweredProject())).rejects.toThrow("Rückfahrt zu Home fehlgeschlagen");
+    expect(controller.snapshot()).toMatchObject({ connected: false, job: { state: "failed" } });
   });
 
   it("rejects zero-power and out-of-bounds inputs without sending motion or laser commands", async () => {
@@ -146,6 +183,7 @@ describe("project laser workflow", () => {
     await stopped;
     expect(snapshot).toMatchObject({ connected: false, homed: false, job: { state: "aborted" } });
     expect(commands(transport)).toContain("\x18");
+    expect(commands(transport).some(line => line.startsWith("$J="))).toBe(false);
     expect(commands(transport)).not.toContain("M4 S230");
     await expect(controller.executeProject("start", project)).rejects.toThrow();
   });
@@ -155,6 +193,7 @@ describe("project laser workflow", () => {
     await controller.execute({ type: "home" });
     await expect(controller.executeProject("start", await poweredProject())).rejects.toThrow();
     expect(controller.snapshot().job?.state).toBe("failed");
+    expect(commands(transport).some(line => line.startsWith("$J="))).toBe(false);
     expect(commands(transport)).not.toContain("M4 S230");
   });
 

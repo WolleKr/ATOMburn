@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import type { CameraPreviewUpdate } from "../../apps/desktop/src/shared/contracts";
 
 test("loads an SVG, connects, frames the job and sends the configured project", async ({ page }, testInfo) => {
   const pageErrors: string[] = [];
@@ -6,10 +7,11 @@ test("loads an SVG, connects, frames the job and sends the configured project", 
   page.on("pageerror", error => pageErrors.push(error.message));
   await page.addInitScript(() => {
     localStorage.setItem("atomburn-language", "de");
+    localStorage.setItem("atomburn-software-home", JSON.stringify({ xMm: 0, yMm: 0 }));
     let snapshot: { connected: boolean; state: string; homed: boolean; transcript: unknown[]; fault?: string } = {
       connected: false, state: "Unknown", homed: false, transcript: []
     };
-    const calls: { action: string; power: number; count: number }[] = [];
+    const calls: { action: string; power: number; count: number; home?: { x: number; y: number } }[] = [];
     const cameraFrame = document.createElement("canvas");
     cameraFrame.width = 1280;
     cameraFrame.height = 960;
@@ -19,15 +21,23 @@ test("loads an SVG, connects, frames the job and sends the configured project", 
     cameraContext.fillStyle = "#d89854";
     cameraContext.fillRect(0, 480, 1280, 480);
     const cameraData = cameraFrame.toDataURL();
+    let updateCamera: ((update: CameraPreviewUpdate) => void) | undefined;
     Object.assign(window, {
       laserCalls: calls,
+      setCameraStatus: (status: CameraPreviewUpdate["status"]) => {
+        updateCamera?.(status === "offline" ? { status } : { status, dataUrl: cameraData });
+      },
       setLaserSnapshot: (change: Partial<typeof snapshot>) => { snapshot = { ...snapshot, ...change }; },
       atomBurn: {
         rendererReady: () => undefined,
-        getAppInfo: async () => ({ name: "ATOMburn", version: "0.50.0", platform: "Windows" }),
+        getAppInfo: async () => ({ name: "ATOMburn", version: "0.55.0", platform: "Windows" }),
         getDeviceProfile: async () => ({ host: "127.0.0.1", tcpPort: 23, cameraPath: "/images/snapshot0.jpg" }),
         listSerialPorts: async () => [],
-        getCameraFrame: async () => ({ status: "ok", dataUrl: cameraData }),
+        watchCameraPreview: (onUpdate: (update: CameraPreviewUpdate) => void) => {
+          updateCamera = onUpdate;
+          onUpdate({ status: "stream", dataUrl: cameraData });
+          return () => { updateCamera = undefined; };
+        },
         listSystemFonts: async () => [],
         getMachineSnapshot: async () => snapshot,
         connectMachine: async () => (snapshot = { ...snapshot, connected: true, state: "Idle" }),
@@ -40,8 +50,8 @@ test("loads an SVG, connects, frames the job and sends the configured project", 
             objects: [{ id: "outline", layerId: "art", type: "rectangle", name: "Motiv", transform: [1, 0, 0, 1, 70, 100], widthMm: 70, heightMm: 20, cornerRadiusMm: 0 }]
           }
         }),
-        executeProject: async (action: string, project: { objects: unknown[]; operations: { powerPercent: number }[] }) => {
-          calls.push({ action, power: project.operations[0]!.powerPercent, count: project.objects.length });
+        executeProject: async (action: string, project: { objects: unknown[]; operations: { powerPercent: number }[] }, home?: { x: number; y: number }) => {
+          calls.push({ action, power: project.operations[0]!.powerPercent, count: project.objects.length, ...(home ? { home } : {}) });
           return snapshot;
         }
       }
@@ -49,7 +59,21 @@ test("loads an SVG, connects, frames the job and sends the configured project", 
   });
   await page.goto("/?skipSplash=1");
   await expect(page).toHaveTitle("ATOMburn");
-  const camera = page.getByRole("img", { name: "Current LaserCam snapshot", exact: true });
+  const camera = page.getByRole("img", { name: "Aktuelles LaserCam-Bild", exact: true });
+  const cameraPanel = page.getByRole("complementary", { name: "Camera workspace" });
+  const setCameraStatus = (status: CameraPreviewUpdate["status"]) =>
+    page.evaluate(value => (window as unknown as { setCameraStatus: (status: typeof value) => void }).setCameraStatus(value), status);
+  await expect(cameraPanel.getByRole("status")).toHaveText("Livebild");
+  await expect(cameraPanel.getByRole("button", { name: /reload|neu laden/i })).toHaveCount(0);
+  await setCameraStatus("snapshot");
+  await expect(cameraPanel.getByRole("status")).toHaveText("Einzelbild · jede Sekunde aktualisiert");
+  await setCameraStatus("offline");
+  const placeholder = cameraPanel.getByRole("img", { name: "Illustration einer Laserkamera" });
+  await expect(placeholder).toBeVisible();
+  await expect.poll(() => placeholder.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
+  await expect(cameraPanel.getByRole("status")).toContainText("Kamera offline");
+  await setCameraStatus("stream");
+  await expect(cameraPanel.getByRole("status")).toHaveText("Livebild");
   await expect(camera).toHaveCSS("object-fit", "contain");
   await expect.poll(() => camera.evaluate(image => {
     const frame = image.parentElement!.getBoundingClientRect();
@@ -126,7 +150,7 @@ test("loads an SVG, connects, frames the job and sends the configured project", 
   await start.click();
   await expect(panel.getByText("Laserauftrag abgeschlossen.")).toBeVisible();
   expect(await page.evaluate(() => (window as Window & { laserCalls?: object[] }).laserCalls)).toEqual([
-    { action: "frame", power: 0, count: 1 }, { action: "start", power: 23, count: 1 }
+    { action: "frame", power: 0, count: 1 }, { action: "start", power: 23, count: 1, home: { x: 1, y: 1 } }
   ]);
   await page.evaluate(() => {
     (window as Window & { setLaserSnapshot: (change: object) => void }).setLaserSnapshot({ connected: false, homed: false, state: "Unknown", fault: "TCP bridge disconnected." });

@@ -115,7 +115,7 @@ export function Inspector({ sectionRequest, editor, onRename, onCommand, machine
     <div ref={contentRef} className="inspector__content inspector__sections">
       <details ref={cameraRef} className="inspector-section" open>
         <summary>{t.camera}</summary>
-        <div className="inspector-section__body"><CameraWorkspacePanel machine={machine}/></div>
+        <div className="inspector-section__body"><CameraWorkspacePanel machine={machine} t={t}/></div>
       </details>
       <details className="inspector-section" open>
         <summary>{t.layers}</summary>

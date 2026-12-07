@@ -1,7 +1,7 @@
 import { LineDecoder } from "../grbl/line-decoder.js";
 import { parseGrblLine } from "../grbl/parser.js";
 import { REALTIME, type ByteTransport, type GrblMessage, type GrblState } from "../grbl/protocol.js";
-import { assertEmissionFree, assertPosition, buildJog, buildLaserlessFrame, buildMoveTo, type JogDirection, type Position2D, type WorkspaceBounds } from "./motion-safety.js";
+import { assertEmissionFree, assertPosition, buildJog, buildLaserlessFrame, buildMoveTo, SOFTWARE_HOME_MIN_MM, type JogDirection, type Position2D, type WorkspaceBounds } from "./motion-safety.js";
 import { buildLineCam, generateGrbl, parseGeneratedGrbl } from "../cam/line-cam.js";
 import { laserOperations } from "../domain/laser-project.js";
 import { parseProject } from "../domain/project.js";
@@ -15,7 +15,7 @@ export type MachineAction =
   | { type: "refresh" }
   | { type: "frame"; width: number; height: number; feed: number }
   | { type: "hold" } | { type: "resume" } | { type: "abort" };
-export interface MachineSnapshot { connected: boolean; state: GrblState; homed?: boolean; projectAction?: ProjectLaserAction; pausing?: boolean; position?: Position2D; fault?: string; transcript: { direction: "rx" | "tx"; text: string }[]; job?: { state:"running"|"held"|"completed"|"failed"|"aborted"; confirmedLines:number; totalLines:number; }; }
+export interface MachineSnapshot { connected: boolean; state: GrblState; homed?: boolean; projectAction?: ProjectLaserAction; pausing?: boolean; position?: Position2D; fault?: string; transcript: { direction: "rx" | "tx"; text: string }[]; job?: { state:"running"|"held"|"completed"|"failed"|"aborted"; confirmedLines:number; totalLines:number; returningHome?:boolean; }; }
 
 export class MachineController {
   private decoder = new LineDecoder();
@@ -38,7 +38,7 @@ export class MachineController {
   private offData?: () => void;
   private offDisconnect?: () => void;
 
-  constructor(private readonly transport: ByteTransport, private readonly statusLineEnding: boolean, private readonly bounds: WorkspaceBounds = { width: 400, height: 400, minX: 1, minY: 1 }) {}
+  constructor(private readonly transport: ByteTransport, private readonly statusLineEnding: boolean, private readonly bounds: WorkspaceBounds = { width: 400, height: 400, minX: SOFTWARE_HOME_MIN_MM, minY: SOFTWARE_HOME_MIN_MM }) {}
 
   async connect(): Promise<MachineSnapshot> {
     if (this.connected) throw new Error("Machine session is already connected.");
@@ -77,7 +77,7 @@ export class MachineController {
 
   snapshot(): MachineSnapshot { return { connected: this.connected, state: this.state, homed:this.homed, projectAction:this.projectAction, pausing:this.pausing, position: this.position && { ...this.position }, fault: this.fault, transcript: this.transcript.slice(-300), job:this.job&&{...this.job} }; }
 
-  async executeProject(action: ProjectLaserAction, input: unknown): Promise<MachineSnapshot> {
+  async executeProject(action: ProjectLaserAction, input: unknown, softwareHome?: Position2D): Promise<MachineSnapshot> {
     if (!this.connected || this.state !== "Idle" || this.operationActive) {
       throw new Error("Rahmen und Start benötigen eine freie Verbindung im Zustand Idle.");
     }
@@ -131,6 +131,15 @@ export class MachineController {
           throw new Error("Leistung oder Vorschub überschreitet die Controllergrenzen.");
         }
         for (const { x, y } of parsed.motions) assertPosition({ x, y }, bounds);
+        const homeBounds = { ...bounds, minX: this.bounds.minX ?? 0, minY: this.bounds.minY ?? 0 };
+        const home = softwareHome ?? { x: homeBounds.minX, y: homeBounds.minY };
+        const homeFeed = Math.min(1_000, profile.maxFeed);
+        let homeMove: string;
+        try {
+          homeMove = buildMoveTo(home, homeFeed, homeBounds);
+        } catch (error) {
+          throw new Error(`Software-Home prüfen: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+        }
         const lines = code.trim().split(/\r?\n/);
         this.job = { state: "running", confirmedLines: 0, totalLines: lines.length };
         motionStarted = true;
@@ -143,14 +152,27 @@ export class MachineController {
           this.job.confirmedLines++;
         }
         await this.waitForProjectIdle(Math.max(210_000, (cam.estimatedSeconds + 30) * 1000));
+        if (this.job.state !== "running") await this.waitUntilJobRunnable();
+        this.requireProjectConnection();
+        // The job's M5/S0 footer has been acknowledged and GRBL has finished cutting.
+        this.job.returningHome = true;
+        this.projectLine = this.sendLine(homeMove);
+        try { await this.projectLine; }
+        finally { this.projectLine = undefined; }
+        const homeTravelMs = Math.hypot(homeBounds.width, homeBounds.height) / homeFeed * 60_000;
+        await this.waitForProjectIdle(Math.max(90_000, homeTravelMs + 10_000));
         this.job.state = "completed";
       }
     } catch (error) {
+      const returnFailed = this.job?.returningHome && this.job.state !== "aborted";
       if (this.job && this.job.state !== "aborted") this.job.state = "failed";
       this.fault = error instanceof Error ? error.message : "Laser job failed.";
+      if (returnFailed) this.fault = `Laserarbeit beendet. Rückfahrt zu Home fehlgeschlagen: ${this.fault}`;
       if (motionStarted && this.connected && !this.stopping) await this.stopProjectMotion().catch(() => undefined);
+      if (returnFailed) throw new Error(this.fault, { cause: error });
       throw error;
     } finally {
+      if (this.job) delete this.job.returningHome;
       this.projectAction = undefined;
       this.operationActive = false;
       this.wakeJobWaiters();
