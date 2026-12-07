@@ -63,17 +63,17 @@ export function CameraWorkspacePanel({ onClose, machine }: { onClose?: () => voi
 
   const motionActive = Boolean(
     machine?.connected &&
-      (new Set(["Run", "Jog", "Hold"]).has(machine.state) ||
+      (machine.projectAction || new Set(["Run", "Jog", "Hold"]).has(machine.state) ||
         new Set(["running", "held"]).has(machine.job?.state ?? ""))
   );
 
   const triggerEmergencyStop = async () => {
     if (!motionActive || stopPending) return;
     setStopPending(true);
-    setStopMessage("Sending emergency stop…");
+    setStopMessage("Stopping the machine…");
     try {
       await getBridge().machineAction({ type: "abort" });
-      setStopMessage("Emergency stop sent · reconnect and re-home before motion.");
+      setStopMessage("Stop sent · reconnect and re-home before motion.");
     } catch (error) {
       setStopMessage(`${error instanceof Error ? error.message : "Emergency stop failed."} Use the physical emergency stop if danger exists.`);
     } finally {
@@ -89,10 +89,10 @@ export function CameraWorkspacePanel({ onClose, machine }: { onClose?: () => voi
       type="button"
       disabled={!motionActive || stopPending}
       onClick={() => void triggerEmergencyStop()}
-      title="Stops active software motion. Use the physical emergency stop if danger exists."
+      title="Stop the job or machine motion"
     >
       <span className="camera-emergency-stop__icon" aria-hidden="true">!</span>
-      <span>{stopPending ? "Stopping…" : "Emergency stop"}</span>
+      <span>{stopPending ? "Stopping…" : "Stop machine"}</span>
     </button>
   );
 
@@ -110,11 +110,9 @@ export function CameraWorkspacePanel({ onClose, machine }: { onClose?: () => voi
         <button className="camera-expand-button" type="button" onClick={() => setExpanded(true)} aria-haspopup="dialog">⤢ Enlarge view</button>
       </div>
       <div className="camera-workspace__safety">
-        <div>{emergencyStopButton()}<small>Software stop for active motion</small></div>
-        <span>Physical emergency stop remains required.</span>
+        <div>{emergencyStopButton()}</div>
       </div>
       {stopMessage ? <p className="camera-workspace__stop-message" role="status">{stopMessage}</p> : null}
-      <small>Monitoring only — supervision and emergency stop remain required.</small>
       {expanded ? (
         <div className="camera-viewer-backdrop">
           <section className="camera-viewer" role="dialog" aria-modal="true" aria-labelledby="camera-viewer-title">
@@ -127,7 +125,6 @@ export function CameraWorkspacePanel({ onClose, machine }: { onClose?: () => voi
               <aside className="camera-viewer__controls">
                 <div className="camera-viewer__status"><span className={`camera-live-dot camera-live-dot--${image ? "online" : "offline"}`} aria-hidden="true" /><strong>{cameraStatus}</strong></div>
                 {emergencyStopButton(true)}
-                <p>Use this software stop for active machine motion. If there is any danger, use the physical emergency stop immediately.</p>
                 {stopMessage ? <span className="camera-viewer__stop-message" role="status">{stopMessage}</span> : null}
               </aside>
             </div>

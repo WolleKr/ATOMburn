@@ -1,4 +1,68 @@
+import { useId, useMemo } from "react";
+import { laserOperations } from "../../../domain/laser-project";
 import type { ProjectDocument } from "../../../domain/project";
-import type { MachineAction, MachineSnapshot } from "../../../machine/machine-controller";
+import type { MachineAction, MachineSnapshot, ProjectLaserAction } from "../../../machine/machine-controller";
+import type { Translator } from "../i18n";
 
-export function LaserWorkspace({machine,project,machineHome,onSetMachineHome,onMachineAction,onOpenMachine,onOpenPreview}:{machine?:MachineSnapshot;project?:ProjectDocument|null;machineHome?:{xMm:number;yMm:number};onSetMachineHome?:(home:{xMm:number;yMm:number})=>void;onMachineAction?:(action:MachineAction)=>void;onOpenMachine?:()=>void;onOpenPreview?:()=>void}){const idle=Boolean(machine?.connected&&machine.state==="Idle"),pausable=Boolean(machine?.connected&&new Set(["Run","Jog"]).has(machine.state)),active=Boolean(machine?.connected&&new Set(["Run","Jog","Hold"]).has(machine.state)),hasJob=Boolean(project?.operations.some(operation=>operation.enabled&&operation.objectIds.length));return <section className="laser-workspace" aria-label="ATOMSTACK laser"><header><span aria-hidden="true" className={`connection-dot connection-dot--${machine?.connected?"online":"offline"}`}/><div><strong>ATOMSTACK X30 Pro</strong><small role="status">{machine?.connected?machine.state:"Disconnected"}</small></div><button onClick={onOpenMachine}>Device</button></header><div className="laser-job-controls"><button disabled={!pausable} onClick={()=>onMachineAction?.({type:"hold"})}>Pause</button><button className="stop-button" disabled={!active} onClick={()=>onMachineAction?.({type:"abort"})}>Stop</button><button disabled={!hasJob} onClick={onOpenPreview}>Preview &amp; export</button></div><fieldset className="laser-home-position"><legend>Software home</legend><label>X mm<input aria-label="Laser software home X mm" type="number" min="0" max="400" step="0.1" value={machineHome?.xMm??0} onChange={event=>onSetMachineHome?.({xMm:Number(event.target.value),yMm:machineHome?.yMm??0})}/></label><label>Y mm<input aria-label="Laser software home Y mm" type="number" min="0" max="400" step="0.1" value={machineHome?.yMm??0} onChange={event=>onSetMachineHome?.({xMm:machineHome?.xMm??0,yMm:Number(event.target.value)})}/></label><button type="button" aria-label="Go to software home" disabled={!idle} onClick={()=>onMachineAction?.({type:"move-to",x:machineHome?.xMm??0,y:machineHome?.yMm??0,feed:1000})}>Go home</button></fieldset><div className="laser-frame-controls"><button disabled={!idle} onClick={()=>onMachineAction?.({type:"frame",width:10,height:10,feed:3000})}>Test frame 10 × 10</button><button disabled={!idle} onClick={()=>onMachineAction?.({type:"home"})}>Home</button></div><dl><div><dt>Device</dt><dd>ATOMSTACK X30 Pro</dd></div><div><dt>Workspace</dt><dd>400 × 400 mm</dd></div><div><dt>Connection</dt><dd>{project?.connectionProfile==="serial-usb"?"USB serial":"LaserCam TCP"}</dd></div></dl><p>Jobs always open in Preview and the supervised safety flow before execution.</p></section>}
+export function LaserWorkspace({
+  machine, project, pending, feedback, onMachineAction, onOpenMachine, onOpenPreview, onProjectAction, t
+}: {
+  machine?: MachineSnapshot;
+  project?: ProjectDocument | null;
+  pending?: ProjectLaserAction;
+  feedback?: { text: string; error?: boolean };
+  onMachineAction?: (action: MachineAction) => void;
+  onOpenMachine?: () => void;
+  onOpenPreview?: () => void;
+  onProjectAction?: (action: ProjectLaserAction) => void;
+  t: Translator;
+}) {
+  const operations = useMemo(() => project ? laserOperations(project) : [], [project]);
+  const statusId = useId();
+  const powerId = useId();
+  const hasJob = operations.length > 0;
+  const hasRaster = operations.some(operation => operation.kind === "image");
+  const powered = operations.some(operation => operation.powerPercent > 0);
+  const busy = Boolean(pending || machine?.projectAction);
+  const connected = Boolean(machine?.connected);
+  const held = machine?.state === "Hold" || machine?.job?.state === "held";
+  const moving = !!machine && ["Run", "Jog", "Hold"].includes(machine.state);
+  const activeJob = machine?.job?.state === "running";
+  const blockers = [
+    !connected && t.laserNeedsConnection,
+    connected && machine?.state !== "Idle" && t.laserNeedsIdle.replace("{state}", machine?.state ?? "Unknown"),
+    !hasJob && t.assignLaserLayers,
+    hasRaster && t.traceRasterFirst
+  ].filter((reason): reason is string => Boolean(reason));
+  const needsPower = hasJob && !hasRaster && !powered;
+  const frameDisabled = busy || blockers.length > 0;
+  const startDisabled = frameDisabled || needsPower;
+  const startDescription = [frameDisabled && statusId, !busy && needsPower && powerId].filter(Boolean).join(" ") || undefined;
+
+  return <section className="laser-workspace" aria-label="ATOMSTACK laser">
+    <header>
+      <span aria-hidden="true" className={connected ? "connection-dot connection-dot--online" : "connection-dot connection-dot--offline"}/>
+      <div><strong>ATOMSTACK X30 Pro</strong><small>{connected ? machine?.state : t.laserOffline}</small></div>
+      <button type="button" disabled={busy || moving} onClick={onOpenMachine}>{connected ? t.device : t.connectLaser}</button>
+    </header>
+    <div className="laser-job-controls">
+      <button type="button" disabled={frameDisabled} aria-describedby={frameDisabled ? statusId : undefined} onClick={() => onProjectAction?.("frame")}>{t.frameJob}</button>
+      <button type="button" className="laser-start-button" disabled={startDisabled} aria-describedby={startDescription} onClick={() => onProjectAction?.("start")}>{t.startLaser}</button>
+      <button type="button" disabled={!connected || machine?.pausing || machine?.projectAction === "frame" || (!held && !activeJob && !moving)} onClick={() => onMachineAction?.({ type: held ? "resume" : "hold" })}>{held ? t.resume : t.pause}</button>
+      <button type="button" className="stop-button" disabled={!connected || (!busy && !moving && !activeJob)} onClick={() => onMachineAction?.({ type: "abort" })}>{t.stop}</button>
+    </div>
+    {busy && <p id={statusId} role="status">{(pending ?? machine?.projectAction) === "frame" ? t.framingJob : t.runningJob}</p>}
+    {busy && machine?.job && <progress aria-label={t.runningJob} value={machine.job.confirmedLines} max={machine.job.totalLines}/>}
+    {feedback && !busy && <p role={feedback.error ? "alert" : "status"}>{feedback.text}</p>}
+    {!busy && startDisabled && <div className="laser-start-requirements" role="status">
+      {blockers.length > 0 && <div id={statusId}>
+        {blockers.map(reason => <p key={reason}>{reason}</p>)}
+        {!connected && machine?.fault && <p>{machine.fault}</p>}
+      </div>}
+      {needsPower && <p id={powerId}>{t.setLaserPower}</p>}
+    </div>}
+    <div className="laser-frame-controls">
+      <button type="button" disabled={!hasJob || hasRaster || busy} onClick={onOpenPreview}>{t.previewExport}</button>
+    </div>
+  </section>;
+}

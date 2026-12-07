@@ -35,7 +35,7 @@ echo ============================================================
 echo                    ATOMburn - Lokaler Test
 echo ============================================================
 echo.
-echo  Installierte Projektversion: ATOMburn 0.17.0.
+echo  Installierte Projektversion: ATOMburn 0.50.0.
 echo  Simulator und Gate A bleiben hardwarelos. Reale Hardware wird nur
 echo  nach ausdruecklicher Freigabe in den beaufsichtigten Dialogen verbunden.
 echo.
@@ -81,7 +81,7 @@ if not exist "out\preload\index.cjs" goto :preview_failed
 if not exist "out\renderer\index.html" goto :preview_failed
 echo.
 echo Produktionsbuild wird gestartet...
-call pnpm.cmd preview
+call pnpm.cmd preview:direct
 set "ATOM_RESULT=%ERRORLEVEL%"
 goto :result
 

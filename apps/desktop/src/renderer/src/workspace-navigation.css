@@ -1,27 +1,68 @@
-.top-bar { gap:18px; padding-right:150px; }
+.top-bar { position:relative; z-index:10; gap:12px; padding-right:150px; }
 .top-bar nav { min-width:0; overflow:visible; white-space:nowrap; }
 .nav-menu { position:relative; -webkit-app-region:no-drag; }
-.nav-menu>summary { padding:10px 12px; cursor:pointer; list-style:none; }
-.nav-menu>summary:hover { background:var(--bg-hover); }
-.nav-menu>div { position:absolute; z-index:15; top:calc(100% + 4px); left:0; display:grid; min-width:190px; padding:6px; border:1px solid var(--line); background:#11191f; box-shadow:0 16px 38px rgba(0,0,0,.45); }
-.nav-menu>div button { width:100%; justify-content:flex-start; }
-.project-menu>div { min-width:210px; }
-.project-menu>div button:disabled { opacity:.35; cursor:not-allowed; }
-.arrange-menu>div { width:290px; max-height:calc(100vh - 76px); overflow:auto; }
-.arrange-menu fieldset { display:grid; min-width:0; margin:0; padding:6px; border:0; border-bottom:1px solid var(--line); }
-.arrange-menu legend { padding:0 6px; color:var(--cyan); font-size:11px; text-transform:uppercase; letter-spacing:.08em; }
-.arrange-menu button:disabled { opacity:.35; cursor:not-allowed; }
-.arrange-menu label { display:grid; grid-template-columns:1fr 82px; align-items:center; gap:8px; padding:4px 8px; color:var(--text-muted); font-size:12px; }
-.arrange-menu input { min-width:0; width:82px; border:1px solid #34414b; background:#0c1318; color:var(--text); padding:5px; }
+.top-bar .nav-menu__trigger {
+  gap:7px; min-height:34px; padding:7px 9px; border-radius:6px;
+  font-weight:550; transition:background-color 120ms ease, box-shadow 120ms ease;
+}
+.top-bar .nav-menu__trigger[aria-expanded="true"] {
+  background:#243039; color:#f0f3f5; box-shadow:inset 0 -2px var(--laser);
+}
+.nav-menu__caret {
+  width:5px; height:5px; margin:0 2px 3px 0;
+  border-right:1px solid currentColor; border-bottom:1px solid currentColor;
+  transform:rotate(45deg); opacity:.65; transition:transform 120ms ease;
+}
+.nav-menu__trigger[aria-expanded="true"] .nav-menu__caret { transform:translateY(3px) rotate(225deg); }
+.nav-menu__panel { position:absolute; z-index:15; top:100%; left:0; min-width:188px; padding-top:6px; }
+.nav-menu__panel[hidden] { display:none; }
+.nav-menu__surface {
+  display:grid; gap:2px; max-height:calc(100vh - 72px); overflow:auto; overscroll-behavior:contain;
+  padding:6px; border:1px solid #394955; border-radius:10px; white-space:normal;
+  background:#172128; box-shadow:0 12px 30px #04080cb3;
+  animation:workspace-menu-in 120ms ease-out;
+}
+@keyframes workspace-menu-in {
+  from { opacity:0; transform:translateY(-3px); }
+  to { opacity:1; transform:translateY(0); }
+}
+.top-bar .nav-menu__surface button {
+  width:100%; min-height:34px; gap:9px; padding:6px 9px; justify-content:flex-start;
+  border-radius:6px; text-align:left; font-size:12px; line-height:1.35;
+}
+.nav-menu__surface button svg { flex:none; width:15px; height:15px; color:#93b5c5; }
+.top-bar .nav-menu__surface button:hover:not(:disabled) { background:#283945; }
+.top-bar .nav-menu :is(button,input):focus-visible { outline:2px solid var(--cyan); outline-offset:-2px; }
+.nav-menu__surface button:disabled { opacity:.4; cursor:not-allowed; }
+.nav-menu__group { display:grid; gap:2px; }
+.nav-menu__group + .nav-menu__group { border-top:1px solid #2e3c46; margin-top:3px; padding-top:3px; }
+.project-menu .nav-menu__panel { min-width:218px; }
+.settings-menu .nav-menu__panel { left:auto; right:0; }
+.nav-menu__surface fieldset { display:grid; min-width:0; gap:2px; margin:0; padding:2px; border:0; }
+.nav-menu__surface legend { padding:2px 8px; color:#9bb2bf; font-size:11px; font-weight:600; }
+.top-bar .settings-menu button[aria-pressed="true"] { background:#22343d; }
+.settings-menu .nav-menu__surface button::after {
+  content:""; width:9px; height:5px; margin-left:auto; border-left:2px solid var(--cyan);
+  border-bottom:2px solid var(--cyan); transform:rotate(-45deg); visibility:hidden;
+}
+.settings-menu .nav-menu__surface button[aria-pressed="true"]::after { visibility:visible; }
+.arrange-menu .nav-menu__panel { left:50%; width:min(514px,calc(100vw - 24px)); transform:translateX(-50%); }
+.arrange-menu .nav-menu__surface { grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+.arrange-menu__column { display:grid; align-content:start; gap:5px; min-width:0; }
+.arrange-menu__column + .arrange-menu__column { border-left:1px solid #2e3c46; padding-left:8px; }
+.arrange-menu .nav-menu__surface fieldset + fieldset { border-top:1px solid #2e3c46; }
+.arrange-menu label { display:grid; grid-template-columns:1fr 68px; align-items:center; gap:8px; padding:3px 8px; color:var(--text-muted); font-size:12px; }
+.arrange-menu input { min-width:0; width:100%; border:1px solid #40515d; background:#10191f; color:var(--text); padding:5px; border-radius:4px; }
 .arrange-menu small { padding:5px 8px; color:var(--text-muted); line-height:1.35; }
-.settings-menu>div { min-width:250px; }
-.settings-menu small { display:block; padding:6px 8px 4px; color:var(--text-muted); line-height:1.35; }
-.language-menu-item { display:flex; align-items:center; justify-content:space-between; gap:16px; padding:7px 8px; color:var(--text-muted); font-size:12px; }
-.language-menu-item select { min-width:120px; border:1px solid var(--line); border-radius:3px; background:#0c1318; color:var(--text); padding:5px 7px; }
 .arrange-fields { display:grid; }
+@media(prefers-reduced-motion:reduce) {
+  .nav-menu__surface { animation:none; }
+  .top-bar .nav-menu__trigger, .nav-menu__caret { transition:none; }
+}
 .dialog-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; margin-top:18px; }
 .about-dialog .dialog-actions button,.about-dialog .link-button { float:none; }
 .link-button { max-width:100%; overflow-wrap:anywhere; color:var(--cyan)!important; }
 .error-dialog pre { max-height:210px; overflow:auto; white-space:pre-wrap; color:#b9c5cc; background:#0b1116; padding:10px; }
 .error-dialog details { color:var(--text-muted); }
 @media(max-width:1320px){.top-bar{gap:10px}.top-bar nav>button{font-size:0}.top-bar nav>button svg{margin:0}.top-bar nav>button:nth-of-type(n+6){font-size:12px}}
+.top-bar nav > .laser-panel-button { font-size:12px; }

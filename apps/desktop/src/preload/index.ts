@@ -4,8 +4,8 @@ import type { ArtworkExportFormat } from "../exporters/export-document.js";
 import type { Calibration } from "../domain/camera-calibration.js";
 import type { LensCalibration } from "../domain/camera-lens-calibration.js";
 import type { LensCalibrationCaptureSet } from "../domain/camera-lens-capture.js";
-import type { MachineAction } from "../machine/machine-controller.js";
-import type { AtomBurnBridge, CameraMarkApproval, CameraMarkSettings, CameraRequest, DiagnosticExportRequest, DiagnosticTarget, ErrorIssueDraft, GateCApproval, LocalDeviceProfile, MaterialTestApproval, MaterialTestSettings, MaterialLibraryActionResult, MotionSafetyAcknowledgement, SafetyAcknowledgement, SupervisedFillApproval, SupervisedRasterApproval } from "../shared/contracts.js";
+import type { MachineAction, ProjectLaserAction } from "../machine/machine-controller.js";
+import type { AtomBurnBridge, CameraRequest, DiagnosticExportRequest, DiagnosticTarget, ErrorIssueDraft, LocalDeviceProfile, MaterialLibraryActionResult, MotionSafetyAcknowledgement, SafetyAcknowledgement } from "../shared/contracts.js";
 import type { MaterialLibrary } from "../domain/material-library.js";
 import type { LogEntry } from "../shared/logging.js";
 import type { ImageTraceRequest } from "../domain/image-trace.js";
@@ -26,28 +26,8 @@ const bridge: AtomBurnBridge = Object.freeze({
   traceImage: (request: ImageTraceRequest) => ipcRenderer.invoke("trace:image", request),
   openMaterialLibrary: () => ipcRenderer.invoke("material-library:open") as Promise<MaterialLibraryActionResult>,
   saveMaterialLibrary: (library:MaterialLibrary,saveAs:boolean) => ipcRenderer.invoke("material-library:save",library,saveAs) as Promise<MaterialLibraryActionResult>,
+  executeProject: (action: ProjectLaserAction, project: ProjectDocument) => ipcRenderer.invoke("job:execute-project", action, project),
   exportGcode: (code: string, suggestedName: string) => ipcRenderer.invoke("cam:export", code, suggestedName),
-  prepareFirstMark: () => ipcRenderer.invoke("job:prepare-first-mark"),
-  startFirstMark: (approval:GateCApproval) => ipcRenderer.invoke("job:start-first-mark",approval),
-  frameFirstMark: () => ipcRenderer.invoke("job:frame-first-mark"),
-  prepareCameraMark: (settings: CameraMarkSettings) => ipcRenderer.invoke("job:prepare-camera-mark", settings),
-  frameCameraMark: () => ipcRenderer.invoke("job:frame-camera-mark"),
-  startCameraMark: (approval: CameraMarkApproval) => ipcRenderer.invoke("job:start-camera-mark", approval),
-  homeSupervisedFill: () => ipcRenderer.invoke("job:home-supervised-fill"),
-  prepareSupervisedFill: (project:ProjectDocument) => ipcRenderer.invoke("job:prepare-supervised-fill",project),
-  checkSupervisedFill: () => ipcRenderer.invoke("job:check-supervised-fill"),
-  frameSupervisedFill: () => ipcRenderer.invoke("job:frame-supervised-fill"),
-  startSupervisedFill: (approval:SupervisedFillApproval) => ipcRenderer.invoke("job:start-supervised-fill",approval),
-  homeSupervisedRaster: () => ipcRenderer.invoke("job:home-supervised-raster"),
-  prepareSupervisedRaster: (project:ProjectDocument) => ipcRenderer.invoke("job:prepare-supervised-raster",project),
-  checkSupervisedRaster: () => ipcRenderer.invoke("job:check-supervised-raster"),
-  frameSupervisedRaster: () => ipcRenderer.invoke("job:frame-supervised-raster"),
-  startSupervisedRaster: (approval:SupervisedRasterApproval) => ipcRenderer.invoke("job:start-supervised-raster",approval),
-  homeMaterialTest: () => ipcRenderer.invoke("job:home-material-test"),
-  prepareMaterialTest: (settings:MaterialTestSettings) => ipcRenderer.invoke("job:prepare-material-test",settings),
-  checkMaterialTest: () => ipcRenderer.invoke("job:check-material-test"),
-  frameMaterialTest: () => ipcRenderer.invoke("job:frame-material-test"),
-  startMaterialTest: (approval:MaterialTestApproval) => ipcRenderer.invoke("job:start-material-test",approval),
   listSerialPorts: () => ipcRenderer.invoke("connectivity:list-serial"),
   runReadOnlyDiagnostics: (target: DiagnosticTarget, acknowledgement: SafetyAcknowledgement) => ipcRenderer.invoke("connectivity:read-only-diagnostics", target, acknowledgement),
   exportDiagnostics: (request: DiagnosticExportRequest) => ipcRenderer.invoke("connectivity:export-diagnostics", request),

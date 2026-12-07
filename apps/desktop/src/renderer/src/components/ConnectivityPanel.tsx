@@ -52,7 +52,7 @@ export function ConnectivityPanel({ onClose }: { onClose: () => void }) {
   };
 
   const run = async (target: DiagnosticTarget) => {
-    setBusy(true); setBridge("connected"); setGrbl("unknown"); setTranscript([]); setDetail("Read-only Gate B diagnostic running: $I, $$, $G, ?");
+    setBusy(true); setBridge("connected"); setGrbl("unknown"); setTranscript([]); setDetail("Reading controller information…");
     try {
       const result = await getBridge().runReadOnlyDiagnostics(target, gate);
       setTranscript(result.transcript); setBridge(result.status.bridge); setGrbl(result.status.grbl); setDetail(result.status.detail);
@@ -87,7 +87,7 @@ export function ConnectivityPanel({ onClose }: { onClose: () => void }) {
 
   return <div className="dialog-backdrop" role="presentation">
     <section className="connectivity-dialog" role="dialog" aria-modal="true" aria-labelledby="connectivity-title">
-      <header><div><span className="simulator-dialog__eyebrow">Gate B · read-only connection</span><h2 id="connectivity-title">Device diagnostics</h2></div><button type="button" onClick={onClose}>Close</button></header>
+      <header><div><span className="simulator-dialog__eyebrow">Read-only connection</span><h2 id="connectivity-title">Device diagnostics</h2></div><button type="button" onClick={onClose}>Close</button></header>
       <div className="simulator-status"><div><span>Camera</span><strong>{camera}</strong></div><div><span>Bridge</span><strong>{bridge}</strong></div><div><span>GRBL</span><strong>{grbl}</strong></div></div>
       <p className="simulator-detail" role="status">{detail}</p>
       <div className="connectivity-grid">
@@ -100,10 +100,9 @@ export function ConnectivityPanel({ onClose }: { onClose: () => void }) {
         <label><input type="checkbox" checked={gate.emergencyStopReady} onChange={(event) => setCheck("emergencyStopReady", event.target.checked)}/>The physical emergency stop is checked and reachable.</label>
         <label><input type="checkbox" checked={gate.otherControllersClosed} onChange={(event) => setCheck("otherControllersClosed", event.target.checked)}/>LightBurn, LaserGRBL and BeagleEngrave control are closed.</label>
       </fieldset>
-      <div className="simulator-actions"><button type="button" disabled={busy || !gateReady || !host || !Number(port)} onClick={() => run({ kind: "tcp", host, port: Number(port) })}>Run TCP read-only test</button><button type="button" disabled={busy || !gateReady || !serialPath} onClick={() => run({ kind: "serial", path: serialPath })}>Run USB read-only test</button></div>
+      <div className="simulator-actions"><button type="button" disabled={busy || !gateReady || !host || !Number(port)} onClick={() => run({ kind: "tcp", host, port: Number(port) })}>Read TCP status</button><button type="button" disabled={busy || !gateReady || !serialPath} onClick={() => run({ kind: "serial", path: serialPath })}>Read USB status</button></div>
       <pre className="diagnostic-transcript" aria-label="Read-only GRBL transcript">{transcript.length ? transcript.map((line) => `${line.direction === "tx" ? ">" : "<"} ${line.text}`).join("\n") : "No GRBL transcript."}</pre>
       <div className="simulator-actions"><button type="button" disabled={busy} onClick={() => void exportDiagnostics()}>Export diagnostic package</button></div>
-      <p className="simulator-warning">This panel cannot send motion, homing, unlock, laser, configuration-write or job commands. TCP and USB are mutually exclusive.</p>
     </section>
   </div>;
 }

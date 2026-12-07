@@ -9,7 +9,7 @@ const finitePositive = (value: number, label: string) => {
 export function assertPosition(position: Position2D, bounds: WorkspaceBounds): void {
   finitePositive(bounds.width, "Workspace width"); finitePositive(bounds.height, "Workspace height");
   if (![position.x, position.y].every(Number.isFinite)) throw new Error("Position must contain finite coordinates.");
-  if (position.x < (bounds.minX ?? 0) || position.y < (bounds.minY ?? 0) || position.x > bounds.width || position.y > bounds.height) throw new Error("Motion exceeds the configured workspace.");
+  if (position.x < (bounds.minX ?? 0) || position.y < (bounds.minY ?? 0) || position.x > bounds.width || position.y > bounds.height) throw new Error(`Ziel X ${position.x.toFixed(3)} / Y ${position.y.toFixed(3)} mm außerhalb des Arbeitsbereichs X ${bounds.minX ?? 0}…${bounds.width}, Y ${bounds.minY ?? 0}…${bounds.height} mm.`);
 }
 
 export function buildJog(position: Position2D, direction: JogDirection, distance: number, feed: number, bounds: WorkspaceBounds): string {

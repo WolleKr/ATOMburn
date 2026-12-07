@@ -19,14 +19,8 @@ import { exportDocument, type ArtworkExportFormat } from "../exporters/export-do
 import { convertCdrToSvg } from "./cdr-importer.js";
 import { traceRasterImage } from "./image-trace.js";
 import { parseGeneratedGrbl } from "../cam/line-cam.js";
-import { JobGuard,type JobInputs,type JobTicket } from "../job/job-guard.js";
-import { FIRST_MARK_CODE } from "../job/first-mark-program.js";
-import { buildCameraMarkCode, H_CAM_MARK_01_BOUNDS, type CameraMarkSettings as ApprovedCameraMarkSettings } from "../machine/approved-camera-marks.js";
-import { prepareSupervisedFill as buildSupervisedFill, type PreparedSupervisedFill } from "../job/supervised-fill.js";
-import { prepareSupervisedRaster as buildSupervisedRaster, type PreparedSupervisedRaster } from "../job/supervised-raster.js";
-import { prepareMaterialTest as buildMaterialTest, type PreparedMaterialTest } from "../domain/material-test.js";
 import { MachineController, type MachineAction } from "../machine/machine-controller.js";
-import type { AppInfo, CameraMarkApproval, CameraMarkSettings, CameraMarkSummary, CameraRequest, CameraResult, DiagnosticExportRequest, DiagnosticResult, DiagnosticTarget, ErrorIssueDraft, ExportActionResult, FirstMarkSummary, GateCApproval, ImportActionResult, IssueHandoffResult, LocalDeviceProfile, MaterialLibraryActionResult, MaterialTestApproval, MaterialTestSettings, MaterialTestSummary, MotionSafetyAcknowledgement, ProjectActionResult, SafetyAcknowledgement, SupervisedFillApproval, SupervisedFillSummary, SupervisedRasterApproval, SupervisedRasterSummary } from "../shared/contracts.js";
+import type { AppInfo, CameraRequest, CameraResult, DiagnosticExportRequest, DiagnosticResult, DiagnosticTarget, ErrorIssueDraft, ExportActionResult, ImportActionResult, IssueHandoffResult, LocalDeviceProfile, MaterialLibraryActionResult, ProjectActionResult, SafetyAcknowledgement } from "../shared/contracts.js";
 import { loadDeviceProfile, saveDeviceProfile } from "./device-profile-store.js";
 import { clearCameraCalibration, loadCameraCalibration, saveCameraCalibration } from "./camera-calibration-store.js";
 import { clearCameraLensCalibration, loadCameraLensCalibration, saveCameraLensCalibration } from "./camera-lens-calibration-store.js";
@@ -40,7 +34,6 @@ import { listSystemFonts } from "./system-fonts.js";
 
 const isSmokeTest = process.argv.includes("--smoke-test");
 let mainWindow: BrowserWindow | null = null;
-let firstMarkGuard:JobGuard|undefined,firstMarkTicket:JobTicket|undefined,firstMarkInputs:JobInputs|undefined,machineConnectionId="",firstMarkFramed=false;
 const moduleDirectory = dirname(fileURLToPath(import.meta.url));
 let readyTimeout: NodeJS.Timeout | undefined;
 let activeProjectPath: string | undefined;
@@ -55,15 +48,11 @@ const userPreferencesPath = () => join(app.getPath("userData"), "preferences.jso
 let userPreferences: UserPreferences | undefined;
 async function preferences(): Promise<UserPreferences> { return userPreferences ??= await loadUserPreferences(userPreferencesPath()); }
 async function rememberDirectory(key: "lastProjectDirectory" | "lastImportDirectory" | "lastExportDirectory" | "lastMaterialLibraryDirectory", path: string): Promise<void> { const current = await preferences(); userPreferences = { ...current, [key]: selectedDirectory(path) }; await saveUserPreferences(userPreferencesPath(), userPreferences); }
+let machineConnectionId = "";
 let machineController: MachineController | undefined;
+let disconnectedMachineFault: string | undefined;
 let releaseMachineConnection: (() => void) | undefined;
 let disconnectPromise:Promise<void>|undefined,quitAfterDisconnect=false;
-let firstMarkPreparePromise:Promise<FirstMarkSummary>|undefined;
-let supervisedFillGuard:JobGuard|undefined,supervisedFillTicket:JobTicket|undefined,supervisedFillInputs:JobInputs|undefined,supervisedFillPrepared:PreparedSupervisedFill|undefined,supervisedFillFramed=false,supervisedFillHomed=false,supervisedFillCheckPassed=false,supervisedFillPreparePromise:Promise<SupervisedFillSummary>|undefined;
-let supervisedRasterGuard:JobGuard|undefined,supervisedRasterTicket:JobTicket|undefined,supervisedRasterInputs:JobInputs|undefined,supervisedRasterPrepared:PreparedSupervisedRaster|undefined,supervisedRasterFramed=false,supervisedRasterHomed=false,supervisedRasterCheckPassed=false,supervisedRasterPreparePromise:Promise<SupervisedRasterSummary>|undefined;
-let materialTestGuard:JobGuard|undefined,materialTestTicket:JobTicket|undefined,materialTestInputs:JobInputs|undefined,materialTestPrepared:PreparedMaterialTest|undefined,materialTestSettings:MaterialTestSettings|undefined,materialTestFramed=false,materialTestHomed=false,materialTestCheckPassed=false,materialTestPreparePromise:Promise<MaterialTestSummary>|undefined;
-let cameraMarkGuard:JobGuard|undefined,cameraMarkTicket:JobTicket|undefined,cameraMarkInputs:JobInputs|undefined,cameraMarkFramed=false,cameraMarkPreparePromise:Promise<CameraMarkSummary>|undefined;
-let cameraMarkSettings:ApprovedCameraMarkSettings|undefined;
 const recoveryPolicy = new SessionRecoveryPolicy();
 let recoveryClock = Date.now();
 function nextRecoveryTimestamp(): number { recoveryClock = Math.max(Date.now(), recoveryClock + 1); return recoveryClock; }
@@ -72,6 +61,7 @@ function recordRecoveryFault(fault: RecoveryFault, detail: string): void {
   log("warn", "machine.recovery", "Machine session requires a fresh synchronized Idle state.", { fault, detail });
 }
 function interruptMachineSession(fault: RecoveryFault, detail: string): void {
+  if (machineController) disconnectedMachineFault = detail;
   recordRecoveryFault(fault, detail);
   void disconnectMachineSession();
 }
@@ -85,14 +75,10 @@ function recordMachineFailure(error: unknown): void {
   else if (/disconnect|connection|cable|reset|non-utf/i.test(detail)) interruptMachineSession("connection-loss", detail);
 }
 recoveryPolicy.recordFault("app-restart", nextRecoveryTimestamp(), "Application process started; no previous job may resume.");
-function clearSupervisedFill(resetHoming=true):void{supervisedFillGuard=undefined;supervisedFillTicket=undefined;supervisedFillInputs=undefined;supervisedFillPrepared=undefined;supervisedFillFramed=false;supervisedFillCheckPassed=false;supervisedFillPreparePromise=undefined;if(resetHoming)supervisedFillHomed=false;}
-function clearSupervisedRaster(resetHoming=true):void{supervisedRasterGuard=undefined;supervisedRasterTicket=undefined;supervisedRasterInputs=undefined;supervisedRasterPrepared=undefined;supervisedRasterFramed=false;supervisedRasterCheckPassed=false;supervisedRasterPreparePromise=undefined;if(resetHoming)supervisedRasterHomed=false;}
-function clearMaterialTest(resetHoming=true):void{materialTestGuard=undefined;materialTestTicket=undefined;materialTestInputs=undefined;materialTestPrepared=undefined;materialTestSettings=undefined;materialTestFramed=false;materialTestCheckPassed=false;materialTestPreparePromise=undefined;if(resetHoming)materialTestHomed=false;}
-function clearCameraMark():void{cameraMarkGuard=undefined;cameraMarkTicket=undefined;cameraMarkInputs=undefined;cameraMarkFramed=false;cameraMarkPreparePromise=undefined;cameraMarkSettings=undefined;}
 
 function disconnectMachineSession():Promise<void>{
   if(disconnectPromise)return disconnectPromise;
-  const controller=machineController;machineController=undefined;machineConnectionId="";firstMarkGuard=undefined;firstMarkTicket=undefined;firstMarkInputs=undefined;firstMarkFramed=false;firstMarkPreparePromise=undefined;clearSupervisedFill();clearSupervisedRaster();clearMaterialTest();clearCameraMark();
+  const controller=machineController;machineController=undefined;machineConnectionId="";
   const release=releaseMachineConnection;releaseMachineConnection=undefined;
   disconnectPromise=(async()=>{try{await controller?.disconnect();}catch{/* Closing must continue after a best-effort transport disconnect. */}finally{release?.();disconnectPromise=undefined;}})();
   return disconnectPromise;
@@ -154,7 +140,6 @@ ipcMain.handle("app:get-info", (): AppInfo => ({
   version: app.getVersion(),
   platform: process.platform === "win32" ? "Windows" : process.platform,
   architecture: process.arch,
-  sprint: 17
 }));
 ipcMain.handle("app:list-system-fonts", (event): Promise<string[]> => { assertTrustedSender(event.sender.id); return listSystemFonts(); });
 const repositoryUrl = "https://github.com/WolleKr/ATOMburn";
@@ -322,7 +307,6 @@ ipcMain.handle("cam:export", async (event, code:unknown, suggestedName:unknown):
 
 function assertTrustedSender(senderId: number): void { if (!isMainRenderer(senderId)) throw new Error("Untrusted IPC sender."); }
 function hasGateBApproval(value: SafetyAcknowledgement): boolean { return value?.physicallyPresent === true && value.workAreaClear === true && value.emergencyStopReady === true && value.otherControllersClosed === true; }
-function hasMotionApproval(value: MotionSafetyAcknowledgement): boolean { return hasGateBApproval(value) && value?.motionApproved === true && value.laserOffConfirmed === true; }
 
 ipcMain.handle("connectivity:list-serial", async (event) => { assertTrustedSender(event.sender.id); return serialAdapter.list(); });
 ipcMain.handle("connectivity:get-profile", async (event) => { assertTrustedSender(event.sender.id); return loadDeviceProfile(deviceProfilePath()); });
@@ -418,45 +402,79 @@ ipcMain.handle("connectivity:export-diagnostics", async (event, request: Diagnos
   } catch (error) { return { status: "error", message: error instanceof Error ? error.message : "Diagnostic export failed." }; }
 });
 
-ipcMain.handle("machine:connect", async (event, target: DiagnosticTarget, acknowledgement: MotionSafetyAcknowledgement) => {
+ipcMain.handle("machine:connect", async (event, target: DiagnosticTarget) => {
   assertTrustedSender(event.sender.id);
-  if (!hasMotionApproval(acknowledgement)) throw new Error("Motion Gate B is incomplete. Confirm all six checks at the machine.");
   if (target?.kind !== "tcp" && target?.kind !== "serial") throw new Error("Invalid machine target.");
+  if (disconnectPromise) await disconnectPromise;
   const requestedConnectionId=target.kind==="tcp"?`tcp:${target.host}:${target.port}`:`serial:${target.path}`;
-  if(machineController){if(requestedConnectionId===machineConnectionId)return machineController.snapshot();throw new Error("A different machine session is already active.");}
+  if(machineController){if(requestedConnectionId===machineConnectionId&&machineController.snapshot().connected)return machineController.snapshot();if(machineController.snapshot().connected)throw new Error("Eine andere Maschinenverbindung ist aktiv.");await disconnectMachineSession();}
   const release = connectionCoordinator.acquire(target.kind);
   const transport = target.kind === "tcp" ? new LaserCamTcpTransport({ host: String(target.host ?? ""), port: Number(target.port), connectTimeoutMs: 3_000 }) : new DirectSerialTransport(serialAdapter, String(target.path ?? ""));
   const controller = new MachineController(transport, target.kind === "tcp");
   log("info", "machine.connect", "Connecting machine session.", { transport: target.kind });
-  try { const snapshot = await controller.connect(); machineController = controller;machineConnectionId=requestedConnectionId;firstMarkGuard=undefined;firstMarkTicket=undefined;firstMarkInputs=undefined;firstMarkFramed=false;clearSupervisedFill();clearSupervisedRaster();clearMaterialTest();clearCameraMark(); releaseMachineConnection = release;synchronizeRecoveryIfIdle(snapshot); log("info", "machine.connect", "Machine session connected.", { transport: target.kind, state: snapshot.state }); return snapshot; }
-  catch (error) { const message=error instanceof Error?error.message:"Machine connection failed.";log("error", "machine.connect", message, { transport: target.kind });await controller.disconnect().catch(() => undefined); release(); throw error; }
+  try { const snapshot = await controller.connect(); machineController = controller;machineConnectionId=requestedConnectionId; releaseMachineConnection = release;disconnectedMachineFault=undefined;synchronizeRecoveryIfIdle(snapshot); log("info", "machine.connect", "Machine session connected.", { transport: target.kind, state: snapshot.state, homed: snapshot.homed }); return snapshot; }
+  catch (error) {
+    const message = error instanceof Error ? error.message : "Machine connection failed.";
+    disconnectedMachineFault = message;
+    log("error", "machine.connect", message, { transport: target.kind });
+    release();
+    throw error;
+  }
 });
-ipcMain.handle("machine:action", async (event, action: MachineAction) => { assertTrustedSender(event.sender.id); if (!machineController) { const error = new Error("No machine session."); recordMachineFailure(error); throw error; } try { const snapshot=await machineController.execute(action);if(action.type==="abort"){recordRecoveryFault("connection-loss", "Motion was aborted; reconnect and re-home explicitly.");clearSupervisedFill();clearSupervisedRaster();clearMaterialTest();clearCameraMark();}else synchronizeRecoveryIfIdle(snapshot);return snapshot; } catch(error) { recordMachineFailure(error); throw error; } });
-ipcMain.handle("machine:snapshot", (event) => { assertTrustedSender(event.sender.id); const snapshot=machineController?.snapshot() ?? { connected: false, state: "Unknown" as const, transcript: [] };if(machineController&&!snapshot.connected){recordMachineFailure(snapshot.fault ?? "Machine connection was lost.");}return snapshot; });
-ipcMain.handle("machine:disconnect", async (event) => { assertTrustedSender(event.sender.id);await disconnectMachineSession(); });
-ipcMain.handle("job:prepare-first-mark",async(event):Promise<FirstMarkSummary>=>{assertTrustedSender(event.sender.id);if(firstMarkPreparePromise)return firstMarkPreparePromise;if(!machineController)throw new Error("Connect the supervised machine session first.");if(!firstMarkFramed)throw new Error("Run and visually confirm the laserless target frame first.");const controller=machineController;firstMarkPreparePromise=(async()=>{const settings=await controller.readLaserSettings();const snapshot=controller.snapshot();const inputs:JobInputs={gcode:FIRST_MARK_CODE,profileId:"atomstack-x30-pro",connectionId:machineConnectionId,maxPower:settings.maxPower,laserMode:settings.laserMode,maxPowerPercent:20,machineState:snapshot.state==="Idle"?"Idle":"Unknown"};const guard=new JobGuard(),ticket=guard.prepare(inputs);firstMarkGuard=guard;firstMarkTicket=ticket;firstMarkInputs=inputs;return{hash:ticket.hash,totalLines:ticket.totalLines,maxPowerPercent:20,speedMmPerMin:600,start:[30,35],end:[40,35],maxPower:settings.maxPower,laserMode:true};})();try{return await firstMarkPreparePromise;}finally{firstMarkPreparePromise=undefined;}});
-ipcMain.handle("job:frame-first-mark",async(event)=>{assertTrustedSender(event.sender.id);if(!machineController)throw new Error("Connect the supervised machine session first.");clearSupervisedFill();clearSupervisedRaster();firstMarkGuard=undefined;firstMarkTicket=undefined;firstMarkInputs=undefined;firstMarkFramed=false;const snapshot=await machineController.frameFirstMarkTarget();firstMarkFramed=true;return snapshot;});
-ipcMain.handle("job:start-first-mark",async(event,approval:GateCApproval)=>{assertTrustedSender(event.sender.id);recoveryPolicy.requireFreshIdle();if(!machineController||!firstMarkGuard||!firstMarkTicket||!firstMarkInputs||!firstMarkFramed)throw new Error("A fresh calibration preflight and target frame are required.");const approved=approval?.testId==="H-LASER-02"&&approval.phrase==="H-LASER-02 STARTEN"&&approval.physicallyPresent&&approval.workAreaClear&&approval.emergencyStopReady&&approval.otherControllersClosed&&approval.focused&&approval.materialConfirmed&&approval.ventilationOn&&approval.airAssistOn&&approval.targetFrameConfirmed;if(!approved)throw new Error("Gate C is incomplete or the confirmation phrase is incorrect.");const settings=await machineController.readLaserSettings();const inputs={...firstMarkInputs,maxPower:settings.maxPower,laserMode:settings.laserMode,machineState:machineController.snapshot().state==="Idle"?"Idle" as const:"Unknown" as const};firstMarkGuard.start(firstMarkTicket,inputs);try{return await machineController.runApprovedFirstMark(FIRST_MARK_CODE);}catch(error){recordMachineFailure(error);throw error;}finally{firstMarkTicket=undefined;firstMarkInputs=undefined;firstMarkFramed=false;}});
-ipcMain.handle("job:frame-camera-mark",async(event)=>{assertTrustedSender(event.sender.id);if(!machineController)throw new Error("Connect the supervised machine session first.");firstMarkGuard=undefined;firstMarkTicket=undefined;firstMarkInputs=undefined;firstMarkFramed=false;clearSupervisedFill();clearSupervisedRaster();clearMaterialTest();clearCameraMark();const snapshot=await machineController.frameCameraMarkTarget();cameraMarkFramed=true;return snapshot;});
-ipcMain.handle("job:prepare-camera-mark",async(event,settings:CameraMarkSettings):Promise<CameraMarkSummary>=>{assertTrustedSender(event.sender.id);if(cameraMarkPreparePromise)return cameraMarkPreparePromise;if(!machineController)throw new Error("Connect the supervised machine session first.");if(!cameraMarkFramed)throw new Error("Run and visually confirm the full laserless camera-mark frame first.");const controller=machineController;cameraMarkPreparePromise=(async()=>{const profile=await controller.readSupervisedMachineProfile();if(profile.maxPower!==1000||!profile.laserMode||profile.widthMm!==400||profile.heightMm!==400)throw new Error("H-CAM-MARK-01 requires verified $30=1000, $32=1, $130=400 and $131=400.");const approvedSettings:ApprovedCameraMarkSettings={speedMmPerMin:Number(settings?.speedMmPerMin),powerPercent:Number(settings?.powerPercent),maxPower:profile.maxPower};const code=buildCameraMarkCode(approvedSettings);const inputs:JobInputs={gcode:code,profileId:"atomstack-x30-pro",connectionId:machineConnectionId,maxPower:profile.maxPower,laserMode:profile.laserMode,maxPowerPercent:approvedSettings.powerPercent,machineState:controller.snapshot().state==="Idle"?"Idle":"Unknown",workspaceWidth:profile.widthMm,workspaceHeight:profile.heightMm};const guard=new JobGuard(),ticket=guard.prepare(inputs);cameraMarkGuard=guard;cameraMarkTicket=ticket;cameraMarkInputs=inputs;cameraMarkSettings=approvedSettings;return{testId:"H-CAM-MARK-01",hash:ticket.hash,totalLines:ticket.totalLines,bounds:H_CAM_MARK_01_BOUNDS,markCount:5,powerPercent:approvedSettings.powerPercent,speedMmPerMin:approvedSettings.speedMmPerMin,maxPower:1000,laserMode:true};})();try{return await cameraMarkPreparePromise;}finally{cameraMarkPreparePromise=undefined;}});
-ipcMain.handle("job:start-camera-mark",async(event,approval:CameraMarkApproval)=>{assertTrustedSender(event.sender.id);recoveryPolicy.requireFreshIdle();const controller=machineController,guard=cameraMarkGuard,ticket=cameraMarkTicket,previous=cameraMarkInputs,settings=cameraMarkSettings;if(!controller||!guard||!ticket||!previous||!settings||!cameraMarkFramed)throw new Error("A fresh H-CAM-MARK-01 preflight and laserless frame are required.");const approved=approval?.testId==="H-CAM-MARK-01"&&approval.supervisedReady===true&&approval.targetFrameConfirmed===true;if(!approved)throw new Error("Confirm supervision and the laserless frame before starting.");const profile=await controller.readSupervisedMachineProfile();const inputs={...previous,maxPower:profile.maxPower,laserMode:profile.laserMode,machineState:controller.snapshot().state==="Idle"?"Idle" as const:"Unknown" as const,workspaceWidth:profile.widthMm,workspaceHeight:profile.heightMm};guard.start(ticket,inputs);try{const snapshot=await controller.runApprovedCameraMarks(previous.gcode,settings,()=>guard.acknowledge());await clearCameraCalibration(cameraCalibrationPath());return snapshot;}catch(error){guard.fail(error instanceof Error?error.message:"Camera-mark job failed.");recordMachineFailure(error);throw error;}finally{clearCameraMark();}});
-ipcMain.handle("job:home-supervised-fill",async(event)=>{assertTrustedSender(event.sender.id);if(!machineController)throw new Error("Connect the supervised machine session first.");firstMarkGuard=undefined;firstMarkTicket=undefined;firstMarkInputs=undefined;firstMarkFramed=false;clearSupervisedRaster();const preserveCheckedPreflight=Boolean(supervisedFillPrepared&&supervisedFillCheckPassed);if(!preserveCheckedPreflight)clearSupervisedFill();const snapshot=await machineController.execute({type:"home"});supervisedFillHomed=true;supervisedFillFramed=false;return snapshot;});
-ipcMain.handle("job:prepare-supervised-fill",async(event,project:ProjectDocument):Promise<SupervisedFillSummary>=>{assertTrustedSender(event.sender.id);if(supervisedFillPreparePromise)return supervisedFillPreparePromise;if(!machineController||!supervisedFillHomed)throw new Error("Connect and home the machine from this dialog first.");const controller=machineController;supervisedFillPreparePromise=(async()=>{const profile=await controller.readSupervisedMachineProfile();const prepared=buildSupervisedFill(project,profile),snapshot=controller.snapshot();const inputs:JobInputs={gcode:prepared.code,profileId:"atomstack-x30-pro",connectionId:machineConnectionId,maxPower:profile.maxPower,laserMode:profile.laserMode,maxPowerPercent:15,machineState:snapshot.state==="Idle"?"Idle":"Unknown",workspaceWidth:profile.widthMm,workspaceHeight:profile.heightMm};const guard=new JobGuard(),ticket=guard.prepare(inputs);supervisedFillGuard=guard;supervisedFillTicket=ticket;supervisedFillInputs=inputs;supervisedFillPrepared=prepared;supervisedFillFramed=false;supervisedFillCheckPassed=false;const operation=prepared.project.operations.find(item=>item.enabled&&item.kind==="fill");if(!operation||operation.kind!=="fill")throw new Error("Prepared Fill operation disappeared.");return{testId:prepared.testId,hash:ticket.hash,totalLines:ticket.totalLines,bounds:prepared.result.bounds,estimatedSeconds:prepared.result.estimatedSeconds,powerPercent:15,speedMmPerMin:600,passes:operation.passes as 1|2,lineSpacingMm:operation.lineSpacingMm,maxPower:profile.maxPower,laserMode:profile.laserMode,workspaceWidth:profile.widthMm,workspaceHeight:profile.heightMm};})();try{return await supervisedFillPreparePromise;}finally{supervisedFillPreparePromise=undefined;}});
-ipcMain.handle("job:check-supervised-fill",async(event)=>{assertTrustedSender(event.sender.id);if(!machineController||!supervisedFillPrepared||!supervisedFillHomed)throw new Error("Prepare and home the supervised Fill job first.");supervisedFillCheckPassed=false;supervisedFillHomed=false;supervisedFillFramed=false;const snapshot=await machineController.runApprovedGeneratedCheck(supervisedFillPrepared.code);supervisedFillCheckPassed=true;return snapshot;});
-ipcMain.handle("job:frame-supervised-fill",async(event)=>{assertTrustedSender(event.sender.id);if(!machineController||!supervisedFillPrepared||!supervisedFillHomed||!supervisedFillCheckPassed)throw new Error("Complete the prepared GRBL Check-mode job before framing.");supervisedFillFramed=false;const snapshot=await machineController.frameApprovedJobBounds(supervisedFillPrepared.result.bounds);supervisedFillFramed=true;return snapshot;});
-ipcMain.handle("job:start-supervised-fill",async(event,approval:SupervisedFillApproval)=>{assertTrustedSender(event.sender.id);recoveryPolicy.requireFreshIdle();const controller=machineController,prepared=supervisedFillPrepared,guard=supervisedFillGuard,ticket=supervisedFillTicket,previousInputs=supervisedFillInputs;if(!controller||!prepared||!guard||!ticket||!previousInputs||!supervisedFillCheckPassed||!supervisedFillHomed||!supervisedFillFramed){const missing=[!controller&&"connection",!prepared&&"prepared job",(!guard||!ticket||!previousInputs)&&"immutable approval ticket",!supervisedFillCheckPassed&&"Check-mode pass",!supervisedFillHomed&&"post-Check homing",!supervisedFillFramed&&"target frame"].filter((item):item is string=>Boolean(item));throw new Error(`A fresh supervised Fill gate is incomplete. Missing: ${missing.join(", ")}. Close and repeat the full preflight; no job was sent.`);}const approved=approval?.testId===prepared.testId&&approval.supervisedReady===true;if(!approved)throw new Error("Supervised Fill requires the matching test identity and the user's single readiness confirmation.");const profile=await controller.readSupervisedMachineProfile(),rebuilt=buildSupervisedFill(prepared.project,profile);if(rebuilt.testId!==prepared.testId)throw new Error("Supervised Fill test identity changed after approval.");const inputs:JobInputs={...previousInputs,gcode:rebuilt.code,maxPower:profile.maxPower,laserMode:profile.laserMode,machineState:controller.snapshot().state==="Idle"?"Idle":"Unknown",workspaceWidth:profile.widthMm,workspaceHeight:profile.heightMm};guard.start(ticket,inputs);try{return await controller.runApprovedGeneratedJob(rebuilt.code,()=>guard.acknowledge());}catch(error){guard.fail(error instanceof Error?error.message:"Supervised Fill failed.");recordMachineFailure(error);throw error;}finally{clearSupervisedFill(false);}});
-
-ipcMain.handle("job:home-material-test",async(event)=>{assertTrustedSender(event.sender.id);if(!machineController)throw new Error("Connect the supervised machine session first.");firstMarkGuard=undefined;firstMarkTicket=undefined;firstMarkInputs=undefined;firstMarkFramed=false;clearSupervisedFill();clearSupervisedRaster();clearCameraMark();const preserveCheckedPreflight=Boolean(materialTestPrepared&&materialTestCheckPassed);if(!preserveCheckedPreflight)clearMaterialTest();const snapshot=await machineController.execute({type:"home"});materialTestHomed=true;materialTestFramed=false;return snapshot;});
-ipcMain.handle("job:prepare-material-test",async(event,settings:MaterialTestSettings):Promise<MaterialTestSummary>=>{assertTrustedSender(event.sender.id);if(materialTestPreparePromise)return materialTestPreparePromise;if(!machineController||!materialTestHomed)throw new Error("Connect and home the machine from this dialog first.");const controller=machineController;materialTestPreparePromise=(async()=>{const profile=await controller.readSupervisedMachineProfile();const prepared=buildMaterialTest(settings,profile),snapshot=controller.snapshot();const inputs:JobInputs={gcode:prepared.code,profileId:"atomstack-x30-pro",connectionId:machineConnectionId,maxPower:profile.maxPower,laserMode:profile.laserMode,maxPowerPercent:Math.max(...prepared.plan.cells.map(cell=>cell.powerPercent)),machineState:snapshot.state==="Idle"?"Idle":"Unknown",workspaceWidth:profile.widthMm,workspaceHeight:profile.heightMm};const guard=new JobGuard(),ticket=guard.prepare(inputs);materialTestGuard=guard;materialTestTicket=ticket;materialTestInputs=inputs;materialTestPrepared=prepared;materialTestSettings=settings;materialTestFramed=false;materialTestCheckPassed=false;return{testId:"H-MATERIAL-01",hash:ticket.hash,totalLines:ticket.totalLines,bounds:prepared.result.bounds,estimatedSeconds:prepared.result.estimatedSeconds,material:prepared.plan.material,thicknessMm:prepared.plan.thicknessMm,cellCount:prepared.plan.cells.length,maxPower:profile.maxPower,laserMode:profile.laserMode,workspaceWidth:profile.widthMm,workspaceHeight:profile.heightMm};})();try{return await materialTestPreparePromise;}finally{materialTestPreparePromise=undefined;}});
-ipcMain.handle("job:check-material-test",async(event)=>{assertTrustedSender(event.sender.id);if(!machineController||!materialTestPrepared||!materialTestHomed)throw new Error("Prepare and home the Material Test first.");materialTestCheckPassed=false;materialTestHomed=false;materialTestFramed=false;const snapshot=await machineController.runApprovedGeneratedCheck(materialTestPrepared.code);materialTestCheckPassed=true;return snapshot;});
-ipcMain.handle("job:frame-material-test",async(event)=>{assertTrustedSender(event.sender.id);if(!machineController||!materialTestPrepared||!materialTestHomed||!materialTestCheckPassed)throw new Error("Complete the prepared Material Test Check-mode job before framing.");materialTestFramed=false;const snapshot=await machineController.frameApprovedJobBounds(materialTestPrepared.result.bounds);materialTestFramed=true;return snapshot;});
-ipcMain.handle("job:start-material-test",async(event,approval:MaterialTestApproval)=>{assertTrustedSender(event.sender.id);recoveryPolicy.requireFreshIdle();const controller=machineController,prepared=materialTestPrepared,guard=materialTestGuard,ticket=materialTestTicket,previousInputs=materialTestInputs,settings=materialTestSettings;if(!controller||!prepared||!guard||!ticket||!previousInputs||!settings||!materialTestCheckPassed||!materialTestHomed||!materialTestFramed)throw new Error("A fresh Material Test Check, homing and target frame are required; no job was sent.");if(approval?.testId!=="H-MATERIAL-01"||approval.supervisedReady!==true||approval.targetFrameConfirmed!==true)throw new Error("H-MATERIAL-01 requires the matching test identity, supervision and confirmed target frame.");const profile=await controller.readSupervisedMachineProfile(),rebuilt=buildMaterialTest(settings,profile);if(rebuilt.plan.cells.length!==prepared.plan.cells.length||rebuilt.plan.material!==prepared.plan.material)throw new Error("Material Test settings changed after approval.");const inputs:JobInputs={...previousInputs,gcode:rebuilt.code,maxPower:profile.maxPower,laserMode:profile.laserMode,machineState:controller.snapshot().state==="Idle"?"Idle":"Unknown",workspaceWidth:profile.widthMm,workspaceHeight:profile.heightMm};guard.start(ticket,inputs);try{return await controller.runApprovedGeneratedJob(rebuilt.code,()=>guard.acknowledge());}catch(error){guard.fail(error instanceof Error?error.message:"Material Test failed.");recordMachineFailure(error);throw error;}finally{clearMaterialTest(false);}});
-
-ipcMain.handle("job:home-supervised-raster",async(event)=>{assertTrustedSender(event.sender.id);if(!machineController)throw new Error("Connect the supervised machine session first.");firstMarkGuard=undefined;firstMarkTicket=undefined;firstMarkInputs=undefined;firstMarkFramed=false;clearSupervisedFill();const preserveCheckedPreflight=Boolean(supervisedRasterPrepared&&supervisedRasterCheckPassed);if(!preserveCheckedPreflight)clearSupervisedRaster();const snapshot=await machineController.execute({type:"home"});supervisedRasterHomed=true;supervisedRasterFramed=false;return snapshot;});
-ipcMain.handle("job:prepare-supervised-raster",async(event,project:ProjectDocument):Promise<SupervisedRasterSummary>=>{assertTrustedSender(event.sender.id);if(supervisedRasterPreparePromise)return supervisedRasterPreparePromise;if(!machineController||!supervisedRasterHomed)throw new Error("Connect and home the machine from this dialog first.");const controller=machineController;supervisedRasterPreparePromise=(async()=>{const profile=await controller.readSupervisedMachineProfile();const prepared=await buildSupervisedRaster(project,profile),snapshot=controller.snapshot();const inputs:JobInputs={gcode:prepared.code,profileId:"atomstack-x30-pro",connectionId:machineConnectionId,maxPower:profile.maxPower,laserMode:profile.laserMode,maxPowerPercent:15,machineState:snapshot.state==="Idle"?"Idle":"Unknown",workspaceWidth:profile.widthMm,workspaceHeight:profile.heightMm};const guard=new JobGuard(),ticket=guard.prepare(inputs);supervisedRasterGuard=guard;supervisedRasterTicket=ticket;supervisedRasterInputs=inputs;supervisedRasterPrepared=prepared;supervisedRasterFramed=false;supervisedRasterCheckPassed=false;return{testId:"H-RASTER-BW-01",hash:ticket.hash,totalLines:ticket.totalLines,bounds:prepared.result.bounds,estimatedSeconds:prepared.result.estimatedSeconds,powerPercent:15,speedMmPerMin:600,passes:1,intervalMm:0.5,rasterMode:"threshold",maxPower:profile.maxPower,laserMode:profile.laserMode,workspaceWidth:profile.widthMm,workspaceHeight:profile.heightMm};})();try{return await supervisedRasterPreparePromise;}finally{supervisedRasterPreparePromise=undefined;}});
-ipcMain.handle("job:check-supervised-raster",async(event)=>{assertTrustedSender(event.sender.id);if(!machineController||!supervisedRasterPrepared||!supervisedRasterHomed)throw new Error("Prepare and home H-RASTER-BW-01 first.");supervisedRasterCheckPassed=false;supervisedRasterHomed=false;supervisedRasterFramed=false;const snapshot=await machineController.runApprovedGeneratedCheck(supervisedRasterPrepared.code);supervisedRasterCheckPassed=true;return snapshot;});
-ipcMain.handle("job:frame-supervised-raster",async(event)=>{assertTrustedSender(event.sender.id);if(!machineController||!supervisedRasterPrepared||!supervisedRasterHomed||!supervisedRasterCheckPassed)throw new Error("Complete the prepared Raster Check-mode job before framing.");supervisedRasterFramed=false;const snapshot=await machineController.frameApprovedJobBounds(supervisedRasterPrepared.result.bounds);supervisedRasterFramed=true;return snapshot;});
-ipcMain.handle("job:start-supervised-raster",async(event,approval:SupervisedRasterApproval)=>{assertTrustedSender(event.sender.id);recoveryPolicy.requireFreshIdle();const controller=machineController,prepared=supervisedRasterPrepared,guard=supervisedRasterGuard,ticket=supervisedRasterTicket,previousInputs=supervisedRasterInputs;if(!controller||!prepared||!guard||!ticket||!previousInputs||!supervisedRasterCheckPassed||!supervisedRasterHomed||!supervisedRasterFramed)throw new Error("A fresh H-RASTER-BW-01 Check, homing and target frame are required.");if(approval?.testId!=="H-RASTER-BW-01"||approval.supervisedReady!==true)throw new Error("H-RASTER-BW-01 requires the matching test identity and one supervised start.");const profile=await controller.readSupervisedMachineProfile(),rebuilt=await buildSupervisedRaster(prepared.project,profile);const inputs:JobInputs={...previousInputs,gcode:rebuilt.code,maxPower:profile.maxPower,laserMode:profile.laserMode,machineState:controller.snapshot().state==="Idle"?"Idle":"Unknown",workspaceWidth:profile.widthMm,workspaceHeight:profile.heightMm};guard.start(ticket,inputs);try{return await controller.runApprovedGeneratedJob(rebuilt.code,()=>guard.acknowledge());}catch(error){guard.fail(error instanceof Error?error.message:"Supervised Raster failed.");recordMachineFailure(error);throw error;}finally{clearSupervisedRaster(false);}});
+ipcMain.handle("machine:action", async (event, action: MachineAction) => {
+  assertTrustedSender(event.sender.id);
+  const controller = machineController;
+  if (!controller) throw new Error("No machine session.");
+  const home = action.type === "home";
+  if (home) log("info", "machine.home", "Reference run requested.", { state: controller.snapshot().state });
+  try {
+    const snapshot = await controller.execute(action);
+    if (controller === machineController) {
+      if (action.type === "abort") interruptMachineSession("connection-loss", "Stopp gesendet. Vor einem neuen Auftrag erneut verbinden und referenzieren.");
+      else synchronizeRecoveryIfIdle(snapshot);
+    }
+    if (home) log(snapshot.homed ? "info" : "warn", "machine.home", "Reference run returned.", { state: snapshot.state, homed: snapshot.homed });
+    return snapshot;
+  } catch (error) {
+    if (home) log("warn", "machine.home", "Reference run failed.", { detail: error instanceof Error ? error.message : "Unknown error" });
+    if (controller === machineController) recordMachineFailure(error);
+    throw error;
+  }
+});
+ipcMain.handle("machine:snapshot", (event) => {
+  assertTrustedSender(event.sender.id);
+  const snapshot = machineController?.snapshot();
+  if (!snapshot) return { connected: false, state: "Unknown" as const, fault: disconnectedMachineFault, transcript: [] };
+  if (!snapshot.connected) {
+    const detail = snapshot.fault ?? "Die Verbindung zum Laser wurde unterbrochen.";
+    interruptMachineSession("connection-loss", detail);
+    return { ...snapshot, fault: detail };
+  }
+  return snapshot;
+});
+ipcMain.handle("machine:disconnect", async (event) => {
+  assertTrustedSender(event.sender.id);
+  if (machineController?.snapshot().projectAction) throw new Error("Den laufenden Auftrag zuerst stoppen.");
+  if (machineController) log("info", "machine.disconnect", "Machine session closed by the user.");
+  disconnectedMachineFault = undefined;
+  await disconnectMachineSession();
+});
+ipcMain.handle("job:execute-project", async (event, action: unknown, project: unknown) => {
+  assertTrustedSender(event.sender.id);
+  if (action !== "frame" && action !== "start") throw new Error("Invalid laser job action.");
+  const controller = machineController;
+  const before = controller?.snapshot();
+  log("info", "job.project", "Project action requested.", { action, state: before?.state, homed: before?.homed });
+  try {
+    if (!controller) throw new Error("Zuerst den Laser verbinden.");
+    recoveryPolicy.requireFreshIdle();
+    return await controller.executeProject(action, project);
+  } catch (error) {
+    log("warn", "job.project", "Project action failed.", { action, detail: error instanceof Error ? error.message : "Unknown error" });
+    if (controller === machineController) recordMachineFailure(error);
+    throw error;
+  }
+});
 
 ipcMain.on("app:renderer-ready", (event) => {
   if (!mainWindow || event.sender.id !== mainWindow.webContents.id) return;

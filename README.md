@@ -1,34 +1,35 @@
-# ATOMburn
+# ATOMburn 0.50.0
 
 ATOMburn is a private Windows application for preparing, simulating, and
 executing laser jobs on exactly one device chain: **Windows PC -> Wi-Fi ->
 Mintion LaserCam V2 -> USB -> ATOMSTACK X30 Pro**.
 
-The deliberate restriction to a GRBL laser is intended to make ATOMburn
-smaller, easier to understand, and more robust than a general-purpose
-LightBurn alternative. The current development version is ATOMburn 0.17.0
-(Sprint 17). It contains a launchable Electron app, the local `.atomburn`
-project format, direct editing and import workflows, LaserCam TCP/MJPEG
-monitoring, direct USB diagnostics, material workflows, CAM preview/export,
-camera calibration, and guarded machine-control workflows.
+## Start ATOMburn
 
-Sprint 6 added strictly limited, laser-off machine control; Sprint 7 added the
-document editor and import; Sprint 8 added deterministic line/score toolpaths;
-Sprint 9 added the local, supervised one-time job with an immutable G-code
-fingerprint; and Sprints 10–16 added fill and raster CAM, recovery diagnostics,
-direct canvas interaction, material tests, lens calibration, and automatic bed
-marker detection. The real H-LASER-02 test was confirmed by the user present
-with `$30=1000`, `S200`, and 600 mm/min as a visible 10 mm line; the final
-homing operation was completed.
+Use Windows with Node.js 24 or newer and pnpm 11.16.0.
+[ATOMburn.cmd](ATOMburn.cmd) builds and opens the desktop app. You can also
+open [ATOMburn-Test.cmd](ATOMburn-Test.cmd) and choose **2** to build and start
+the production app locally. Options **3** and **4** run offline checks.
 
-Sprint 10 adds project format V3, editable fill operations, deterministic
-bidirectional even-odd scanlines with holes and islands, multiple passes,
-conservative path planning, preview, golden files, and strict resource and
-boundary limits. A dedicated supervised fill dialog accepts only 600 mm/min,
-15%, a maximum area of 10 × 10 mm, and exactly one or two passes for the first
-real tests. Homing, laser-off framing, a live profile, SHA-256, an exact start
-phrase, and a manual user start are mandatory. The real Sprint 10 gates are not
-run automatically and each require separate approval at the device.
+1. ATOMburn attempts to connect to the configured LaserCam when the desktop
+   app opens. The laser controls show the GRBL state. Use **Connect laser**
+   to retry if needed, or **Device** to review connection settings.
+2. Import an SVG and position it on the canvas. The import keeps existing
+   layers and adds a vector layer with a line operation at 0% power.
+3. Use **Frame** to check the bounding rectangle of the visible, enabled
+   operations with the laser off, or go straight to the layer settings.
+4. In **Layers**, set power, speed, and passes. Select **Start laser** in the
+   controls below. ATOMburn sends the job to GRBL, displays progress, and
+   waits for the controller to return to **Idle**.
+
+Framing and starting are independent actions available with an idle
+controller and a valid job. A reference run is available under **Move**
+when needed. If a button is disabled, the laser controls explain the
+current blocker. A live camera image can be available while GRBL is offline.
+
+Direct output supports vector line and fill operations. Trace images to vectors
+and convert text to paths before sending them. Older projects can assign a line
+or fill operation from the **Layers** panel.
 
 ## Implemented Application Capabilities
 
@@ -40,10 +41,12 @@ run automatically and each require separate approval at the device.
   files, while preserving layers and reporting unsupported or malformed content.
 - Export visible artwork as millimetre SVG or DXF, or as a 1 mm-extruded ASCII
   STL mesh for closed vector contours.
-- Edit a 400 × 400 mm canvas with rulers, coordinates, software-home display,
-  and cursor-centred zoom from 100% to 1000%.
-- Select and multi-select objects, drag, resize, rotate, move with the keyboard,
-  and use undo, redo, copy, paste, duplicate, and delete.
+- Edit a 400 × 400 mm canvas with millimetre scales above and below the
+  work area, a left-hand Y scale, software-home display, and cursor-centred zoom.
+- Select and multi-select objects, move and resize with a live canvas preview,
+  rotate, move with the keyboard, and use undo, redo, copy, paste, duplicate,
+  and delete.
+- Delete a layer and its objects from **Layers**, or undo the deletion.
 - Draw rectangles, rounded rectangles, ellipses, lines, polygons, and text.
 - Edit path nodes, split or cut paths, and create rectangular, circular, or
   path-based arrays.
@@ -66,34 +69,30 @@ run automatically and each require separate approval at the device.
   export as `.gc` or `.nc`.
 - Open LightBurn `.clb` material libraries and native ATOMburn material-library
   JSON, save native libraries, and assign presets to layers.
-- Generate supervised material-test grids for wood, stone, acrylic, plywood,
-  leather, or a custom material, and use the included cutting and engraving
-  templates.
 
 ### Camera, connection, and machine control
 
-- View, pause, reload, and enlarge LaserCam V2 snapshots independently from
-  GRBL state, with stale/offline status and software-stop controls.
+- View the full LaserCam V2 snapshot in the **Camera** section, pause or reload
+  it, or open a larger view. The camera has its own stale and offline status
+  and a software-stop control.
 - Export printable lens and bed-alignment targets; capture eight lens-target
   views, detect the 44 circles, calculate lens distortion, and persist the
   resulting camera calibration.
 - Detect five bed markers automatically, review quality, manually correct,
   accept or discard proposals, reject stale snapshots, and save verified
   camera-to-bed alignment with RMS and maximum-error limits.
-- Connect through LaserCam TCP or direct USB/serial diagnostics, use an offline
-  GRBL simulator, store a local device profile, enumerate ports, inspect
-  transcripts, and export redacted diagnostics.
-- Home, unlock, use Check mode, jog in 1 mm steps, frame 10 × 10 mm or
-  40 × 40 mm without laser emission, move the laser to a selected-object centre,
-  and use Hold, Resume, Stop, and Abort.
-- Run guarded H-LASER-02, H-CAM-MARK-01, H-FILL-01/H-PASS-01,
-  H-RASTER-BW-01, and H-MATERIAL-01 workflows with fresh preflight, SHA-256
-  fingerprints, safety acknowledgements, laser-off framing, and a manual start.
+- Connect through LaserCam TCP or direct USB diagnostics, store a local device
+  profile, enumerate ports, and export redacted controller diagnostics.
+- Home, jog, position the laser, frame the visible work, and start, pause,
+  resume, or stop vector jobs from the workspace.
 - Recover from connection loss, sleep/wake, network changes, timeouts, alarms,
   and renderer failures without automatic job resume.
 
 ### Application features
 
+- Fixed-width sidebar with collapsible **Camera**, **Layers**, **Properties**,
+  **Move**, and **Material Library** sections and laser controls at the bottom.
+- Workspace menus close after selection or when the pointer leaves the menu.
 - English and German interface selection with persisted preference.
 - About dialog with platform, architecture, version, and repository actions.
 - Central error reports with copyable details and explicit user-triggered issue
@@ -129,64 +128,6 @@ liable for damage or loss resulting from use of, misuse of, or reliance on the
 software. If anything is uncertain, do not start the job and consult a
 qualified professional or the machine manufacturer.
 
-The development environment and the completely hardware-free Gate A are
-described in [DEVELOPMENT.md](DEVELOPMENT.md). The current status is documented
-in the reports for [Sprint 4](docs/sprints/SPRINT-04-BERICHT.md) and
-[Sprint 5](docs/sprints/SPRINT-05-BERICHT.md), as well as the
-[Sprint 6 report](docs/sprints/SPRINT-06-BERICHT.md) and
-[Sprint 7 report](docs/sprints/SPRINT-07-BERICHT.md).
-
-## Repeatable Motion Test
-
-[`ATOMburn-Bewegungstest.cmd`](ATOMburn-Bewegungstest.cmd) starts the fixed,
-laser-off Gate B acceptance run. After an exact safety confirmation, the test
-homes the machine and moves a closed 40 × 40 mm square at 300 mm/min. Only the
-subsequent visual confirmation marks the run as passed; the machine-readable
-log is stored locally under `artifacts/hardware-acceptance/`. Real hardware is
-never addressed from Gate A.
-
-## Current Recommendation
-
-For the first prototype, a **TypeScript/React desktop client with a local Node
-process** is the most attractive option. The Node process provides the TCP
-connection and MJPEG camera stream for the LaserCam; direct serial access
-remains a diagnostic fallback. This allows us to evaluate and, if appropriate,
-reuse parts of the MIT-licensed
-[LaserFlow](https://github.com/praegustator/laserflow). LaserFlow already has:
-
-- SVG and PNG workflows,
-- operations per layer,
-- G-code generation and preview,
-- a job queue,
-- GRBL status processing,
-- serial port access with `serialport` as a model for the transport interface,
-- buffered GRBL streaming for the 127-byte receive buffer.
-
-For the LaserCam, LaserFlow's serial transport will not be adopted unchanged;
-it will instead be supplemented or replaced by a TCP transport on the same
-GRBL interface.
-
-The second main technical reference is
-[MeerK40t](https://github.com/meerk40t/meerk40t). Its Python code will not form
-the foundation of the TypeScript interface, but it provides proven concepts,
-algorithms, and test cases for GRBL over TCP, CutPlan/CutCode, raster paths,
-geometry, path optimization, and camera calibration.
-
-Alternatively, a fork of the also MIT-licensed
-[Rayforge](https://github.com/barebaric/rayforge) should be evaluated. Rayforge
-is much more extensive, but is based on Python/GTK4 and therefore brings more
-technology and complexity than AtomBurn needs for a single laser.
-
-A final stack decision will be made only after the hardware spike.
-
-ATOMburn is deliberately informed by currently available laser-software
-solutions and their documented workflows. LightBurn is used as the practical
-feature benchmark, while LaserFlow, MeerK40t, and Rayforge provide reference
-points for GRBL communication, CAM, raster paths, geometry, path optimization,
-camera calibration, and machine workflows. ATOMburn implements its own bounded
-TypeScript/Electron architecture; this orientation does not imply unreviewed
-source-code reuse.
-
 ## Documentation
 
 1. [Goals and Scope](https://github.com/WolleKr/ATOMburn/blob/main/docs/01-ZIELBILD.md)
@@ -210,6 +151,7 @@ source-code reuse.
 19. [Offline GRBL Core](https://github.com/WolleKr/ATOMburn/blob/main/docs/19-GRBL-KERN.md)
 20. [Connection Diagnostics](https://github.com/WolleKr/ATOMburn/blob/main/docs/20-VERBINDUNGSDIAGNOSE.md)
 21. [Safe Machine Control](https://github.com/WolleKr/ATOMburn/blob/main/docs/21-MASCHINENSTEUERUNG.md)
+22. [Camera-Based Workpiece Localization](docs/22-KAMERA-WERKSTUECKLOKALISIERUNG.md)
 
 ## Open-source references and licensing
 
@@ -225,11 +167,3 @@ trademarks.
 ATOMburn is not affiliated with, sponsored by, or endorsed by ATOMSTACK,
 Mintion, LaserCam, LightBurn, LaserWeb4, MeerK40t, or the other referenced
 projects. Product names are used only to describe compatibility or references.
-
-## Important
-
-The X30 Pro is a Class 4 laser. ATOMburn must not bypass the machine's safety
-measures. A software stop never replaces the physical emergency stop. Jobs must
-be supervised.
-
-Research status: **August 12, 2026**.

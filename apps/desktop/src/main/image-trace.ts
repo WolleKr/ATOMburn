@@ -97,7 +97,7 @@ export async function traceRasterImage(input: unknown): Promise<ImageTraceResult
 
   const tracedSvg = convertPixels(rgba, info.width, info.height, traceOptions(request));
   const wrapped = wrapTraceSvg(tracedSvg, info.width, info.height, request.widthMm, request.heightMm);
-  const imported = importSvg(wrapped, "trace.svg", false);
+  const imported = importSvg(wrapped, "trace.svg", false, "svg");
   const paths = imported.objects.filter((object): object is Extract<typeof object, { type: "path" }> => object.type === "path").map((object) => ({ pointsMm: object.pointsMm, closed: object.closed }));
   return { sourceWidthPx: info.width, sourceHeightPx: info.height, paths };
 }

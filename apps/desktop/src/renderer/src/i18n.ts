@@ -3,10 +3,13 @@ export type Language = "en" | "de";
 export const LANGUAGE_STORAGE_KEY = "atomburn-language";
 
 export type TranslationKey =
+  | "deleteLayer"
   | "project" | "newProject" | "openProject" | "save" | "saveAs" | "import" | "exportSvg" | "exportDxf" | "exportStl"
   | "undo" | "redo" | "previewExport" | "arrange" | "machine" | "device"
   | "motion" | "camera" | "workspaceCamera" | "calibration"
-  | "laserTools" | "materialTest" | "materialLibrary" | "intervalTest" | "focusTest" | "planned" | "settings"
+  | "laserTools" | "materialLibrary" | "settings"
+  | "laserPanel" | "laserConnection" | "connectLaser" | "disconnectLaser" | "close" | "laserOffline" | "usbFallback" | "laserSupervision" | "frameJob" | "startLaser" | "pause" | "resume" | "stop" | "homeLaser" | "assignLaserLayers" | "traceRasterFirst" | "setLaserPower" | "framingJob" | "runningJob" | "frameComplete" | "jobComplete" | "laserStopped"
+  | "laserNeedsConnection" | "laserNeedsHoming" | "laserNeedsIdle"
   | "language" | "systemDefault" | "english" | "german" | "about"
   | "languageSystem" | "properties" | "layers" | "move" | "inspector" | "projectName" | "workArea"
   | "objects" | "selected" | "layer" | "layersCount" | "processPalette" | "mode" | "speedPower"
@@ -25,9 +28,14 @@ export type TranslationKey =
 
 const translations: Record<Language, Record<TranslationKey, string>> = {
   en: {
+    deleteLayer: "Delete layer and its objects",
+    laserNeedsConnection: "Connect the laser to frame or start a job.",
+    laserNeedsHoming: "Run Home laser for this connection.",
+    laserNeedsIdle: "Controller state is {state}. Framing and starting require Idle.",
+    laserPanel: "Laser", laserConnection: "Laser connection", connectLaser: "Connect laser", disconnectLaser: "Disconnect", close: "Close", laserOffline: "Disconnected", usbFallback: "USB (diagnostic connection)", laserSupervision: "I am at the laser, the work area is clear, the emergency stop is accessible, and other controllers are closed.", frameJob: "Frame", startLaser: "Start laser", pause: "Pause", resume: "Resume", stop: "Stop", homeLaser: "Home laser", assignLaserLayers: "Assign an operation to the visible objects in Layers.", traceRasterFirst: "Trace raster images to vectors for laser output.", setLaserPower: "Set the power for the material in Layers.", framingJob: "Framing with the laser off…", runningJob: "Laser job in progress…", frameComplete: "Frame complete.", jobComplete: "Laser job complete.", laserStopped: "Stop sent. Reconnect and home before a new job.",
     project: "Project", newProject: "New project", openProject: "Open project", save: "Save", saveAs: "Save as", import: "Import", exportSvg: "Export SVG", exportDxf: "Export DXF", exportStl: "Export STL (1 mm)",
     undo: "Undo", redo: "Redo", previewExport: "Preview & export", arrange: "Arrange", machine: "Machine", device: "Device", motion: "Motion",
-    camera: "Camera", workspaceCamera: "Workspace camera", calibration: "Calibration", laserTools: "Laser tools", materialTest: "Material test", materialLibrary: "Material library", intervalTest: "Interval test", focusTest: "Focus test", planned: "planned", settings: "Settings", language: "Language",
+    camera: "Camera", workspaceCamera: "Workspace camera", calibration: "Calibration", laserTools: "Laser tools", materialLibrary: "Material library", settings: "Settings", language: "Language",
     systemDefault: "System default", english: "English", german: "German", about: "About", languageSystem: "Language follows your system by default.",
     properties: "Properties", layers: "Layers", move: "Move", inspector: "Inspector", projectName: "Project name", workArea: "Work area",
     objects: "Objects", selected: "Selected", layer: "layer", layersCount: "layers", processPalette: "Process palette", mode: "Mode", speedPower: "Speed / power",
@@ -40,9 +48,14 @@ const translations: Record<Language, Record<TranslationKey, string>> = {
     trace: "Trace", traceImage: "Trace image", traceMode: "Trace mode", outlineTrace: "Outline", transparencyTrace: "Transparency", sketchTrace: "Sketch / adaptive", cutoff: "Cutoff", threshold: "Threshold", ignoreLessThan: "Ignore less than (px)", optimize: "Optimize", smoothness: "Smoothness", deleteImageAfterTrace: "Delete image after trace", tracePreview: "Preview", traceNoPaths: "No vector paths found. Adjust the trace settings.", traceBusy: "Tracing…", traceApply: "Apply trace", traceCancel: "Cancel",
   },
   de: {
+    deleteLayer: "Ebene samt Objekten löschen",
+    laserNeedsConnection: "Zum Rahmen oder Start zuerst den Laser verbinden.",
+    laserNeedsHoming: "Für diese Verbindung fehlt die Referenzfahrt.",
+    laserNeedsIdle: "Controllerzustand {state}. Rahmen und Start sind bei Idle verfügbar.",
+    laserPanel: "Laser", laserConnection: "Laserverbindung", connectLaser: "Laser verbinden", disconnectLaser: "Verbindung trennen", close: "Schließen", laserOffline: "Nicht verbunden", usbFallback: "USB (Diagnoseverbindung)", laserSupervision: "Ich bin am Laser. Der Arbeitsbereich ist frei, der Not-Aus ist erreichbar und andere Steuerprogramme sind geschlossen.", frameJob: "Rahmen", startLaser: "Laser starten", pause: "Pause", resume: "Fortsetzen", stop: "Stopp", homeLaser: "Referenzfahrt", assignLaserLayers: "Unter Ebenen den sichtbaren Objekten eine Bearbeitung zuweisen.", traceRasterFirst: "Rasterbilder für die Laserausgabe zuerst nachzeichnen.", setLaserPower: "Unter Ebenen die Leistung für das Material einstellen.", framingJob: "Rahmenfahrt bei ausgeschaltetem Laser …", runningJob: "Laserauftrag läuft …", frameComplete: "Rahmenfahrt abgeschlossen.", jobComplete: "Laserauftrag abgeschlossen.", laserStopped: "Stopp gesendet. Vor einem neuen Auftrag erneut verbinden und referenzieren.",
     project: "Projekt", newProject: "Neues Projekt", openProject: "Projekt öffnen", save: "Speichern", saveAs: "Speichern unter", import: "Importieren", exportSvg: "SVG exportieren", exportDxf: "DXF exportieren", exportStl: "STL exportieren (1 mm)",
     undo: "Rückgängig", redo: "Wiederholen", previewExport: "Vorschau & Export", arrange: "Anordnen", machine: "Maschine", device: "Gerät", motion: "Bewegung",
-    camera: "Kamera", workspaceCamera: "Arbeitsbereichskamera", calibration: "Kalibrierung", laserTools: "Laserwerkzeuge", materialTest: "Materialtest", materialLibrary: "Materialbibliothek", intervalTest: "Intervalltest", focusTest: "Fokustest", planned: "geplant", settings: "Einstellungen", language: "Sprache",
+    camera: "Kamera", workspaceCamera: "Arbeitsbereichskamera", calibration: "Kalibrierung", laserTools: "Laserwerkzeuge", materialLibrary: "Materialbibliothek", settings: "Einstellungen", language: "Sprache",
     systemDefault: "Systemstandard", english: "Englisch", german: "Deutsch", about: "Über", languageSystem: "Die Sprache folgt standardmäßig der Systemsprache.",
     properties: "Eigenschaften", layers: "Ebenen", move: "Bewegen", inspector: "Inspektor", projectName: "Projektname", workArea: "Arbeitsbereich",
     objects: "Objekte", selected: "Ausgewählt", layer: "Ebene", layersCount: "Ebenen", processPalette: "Prozesspalette", mode: "Modus", speedPower: "Geschwindigkeit / Leistung",

@@ -1,0 +1,143 @@
+import { expect, test } from "@playwright/test";
+
+test("loads an SVG, connects, frames the job and sends the configured project", async ({ page }, testInfo) => {
+  const pageErrors: string[] = [];
+  if (testInfo.project.name === "scale-200") await page.setViewportSize({ width: 1024, height: 680 });
+  page.on("pageerror", error => pageErrors.push(error.message));
+  await page.addInitScript(() => {
+    localStorage.setItem("atomburn-language", "de");
+    let snapshot: { connected: boolean; state: string; homed: boolean; transcript: unknown[]; fault?: string } = {
+      connected: false, state: "Unknown", homed: false, transcript: []
+    };
+    const calls: { action: string; power: number; count: number }[] = [];
+    const cameraFrame = document.createElement("canvas");
+    cameraFrame.width = 1280;
+    cameraFrame.height = 960;
+    const cameraContext = cameraFrame.getContext("2d")!;
+    cameraContext.fillStyle = "#5da4d8";
+    cameraContext.fillRect(0, 0, 1280, 480);
+    cameraContext.fillStyle = "#d89854";
+    cameraContext.fillRect(0, 480, 1280, 480);
+    const cameraData = cameraFrame.toDataURL();
+    Object.assign(window, {
+      laserCalls: calls,
+      setLaserSnapshot: (change: Partial<typeof snapshot>) => { snapshot = { ...snapshot, ...change }; },
+      atomBurn: {
+        rendererReady: () => undefined,
+        getAppInfo: async () => ({ name: "ATOMburn", version: "0.50.0", platform: "Windows" }),
+        getDeviceProfile: async () => ({ host: "127.0.0.1", tcpPort: 23, cameraPath: "/images/snapshot0.jpg" }),
+        listSerialPorts: async () => [],
+        getCameraFrame: async () => ({ status: "ok", dataUrl: cameraData }),
+        listSystemFonts: async () => [],
+        getMachineSnapshot: async () => snapshot,
+        connectMachine: async () => (snapshot = { ...snapshot, connected: true, state: "Idle" }),
+        machineAction: async () => (snapshot = { ...snapshot, homed: true }),
+        importDocument: async () => ({
+          status: "ok", fileName: "motiv.svg",
+          imported: {
+            format: "svg", sourceName: "motiv.svg", diagnostics: [],
+            layers: [{ id: "art", name: "Motiv", visible: true, locked: false }],
+            objects: [{ id: "outline", layerId: "art", type: "rectangle", name: "Motiv", transform: [1, 0, 0, 1, 70, 100], widthMm: 70, heightMm: 20, cornerRadiusMm: 0 }]
+          }
+        }),
+        executeProject: async (action: string, project: { objects: unknown[]; operations: { powerPercent: number }[] }) => {
+          calls.push({ action, power: project.operations[0]!.powerPercent, count: project.objects.length });
+          return snapshot;
+        }
+      }
+    });
+  });
+  await page.goto("/?skipSplash=1");
+  await expect(page).toHaveTitle("ATOMburn");
+  const camera = page.getByRole("img", { name: "Current LaserCam snapshot", exact: true });
+  await expect(camera).toHaveCSS("object-fit", "contain");
+  await expect.poll(() => camera.evaluate(image => {
+    const frame = image.parentElement!.getBoundingClientRect();
+    const rendered = image.getBoundingClientRect();
+    return Math.max(frame.top - rendered.top, rendered.bottom - frame.bottom);
+  })).toBeLessThanOrEqual(1);
+  const inspector = page.getByRole("complementary", { name: "Inspektor" });
+  const initialWidth = (await inspector.boundingBox())!.width;
+  await expect(inspector.getByRole("tablist")).toHaveCount(0);
+  const cameraToggle = inspector.locator("summary").getByText("Kamera", { exact: true });
+  await cameraToggle.click();
+  await expect(camera).toBeHidden();
+  await expect(inspector.getByRole("button", { name: "Laser starten" })).toBeVisible();
+  const layersToggle = inspector.locator("summary").getByText("Ebenen", { exact: true });
+  await layersToggle.click();
+  await expect(inspector.getByRole("region", { name: "Ebenen / Modus" })).toBeHidden();
+  await inspector.locator("summary").getByText("Materialbibliothek", { exact: true }).click();
+  expect((await inspector.boundingBox())!.width).toBe(initialWidth);
+  await inspector.locator("summary").getByText("Materialbibliothek", { exact: true }).click();
+  await layersToggle.click();
+  await cameraToggle.click();
+  await expect(camera).toBeVisible();
+  await page.getByText("Projekt", { exact: true }).click();
+  await page.getByRole("button", { name: "Importieren", exact: true }).click();
+  const shape = page.locator(".document-canvas .canvas-object");
+  await expect(shape).toBeVisible();
+  const originalTransform = await shape.getAttribute("transform");
+  const shapeBox = (await shape.boundingBox())!;
+  const x = shapeBox.x + shapeBox.width / 2;
+  const y = shapeBox.y + shapeBox.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 24, y - 18, { steps: 4 });
+  await expect(shape).not.toHaveAttribute("transform", originalTransform!);
+  await expect(page.locator(".document-canvas .gesture-preview")).toHaveCount(0);
+  const liveTransform = await shape.getAttribute("transform");
+  await page.mouse.up();
+  await expect(shape).toHaveAttribute("transform", liveTransform!);
+  await page.getByRole("button", { name: "Rückgängig", exact: true }).click();
+  await expect(shape).toHaveAttribute("transform", originalTransform!);
+  for (const distance of [-12, 12]) {
+    const handle = (await page.locator('.resize-handle[data-handle="e"]').boundingBox())!;
+    const handleX = handle.x + handle.width / 2;
+    const handleY = handle.y + handle.height / 2;
+    await page.mouse.move(handleX, handleY);
+    await page.mouse.down();
+    await page.mouse.move(handleX + distance, handleY, { steps: 4 });
+    await expect(shape).not.toHaveAttribute("transform", originalTransform!);
+    const previewWidth = (await shape.boundingBox())!.width;
+    expect(Math.sign(previewWidth - shapeBox.width)).toBe(Math.sign(distance));
+    await expect(page.locator(".document-canvas .gesture-preview")).toHaveCount(0);
+    const previewTransform = await shape.getAttribute("transform");
+    await page.mouse.up();
+    await expect(shape).toHaveAttribute("transform", previewTransform!);
+    await page.getByRole("button", { name: "Rückgängig", exact: true }).click();
+    await expect(shape).toHaveAttribute("transform", originalTransform!);
+  }
+  const panel = page.getByRole("region", { name: "ATOMSTACK laser" });
+  const start = panel.getByRole("button", { name: "Laser starten" });
+  const frame = panel.getByRole("button", { name: "Rahmen", exact: true });
+  await expect(start).toBeDisabled();
+  await expect(start).toBeDisabled();
+  await expect(frame).toBeEnabled();
+  await expect(start).toHaveAccessibleDescription(/Leistung/);
+  await frame.click();
+  await expect(panel.getByText("Rahmenfahrt abgeschlossen.")).toBeVisible();
+  await expect(panel.getByRole("button", { name: "Laser starten" })).toBeDisabled();
+
+  const power = page.getByRole("textbox", { name: "Motiv Leistung" });
+  await power.fill("");
+  await power.pressSequentially("23");
+  await power.press("Tab");
+  await expect(power).toHaveValue("23");
+  await start.click();
+  await expect(panel.getByText("Laserauftrag abgeschlossen.")).toBeVisible();
+  expect(await page.evaluate(() => (window as Window & { laserCalls?: object[] }).laserCalls)).toEqual([
+    { action: "frame", power: 0, count: 1 }, { action: "start", power: 23, count: 1 }
+  ]);
+  await page.evaluate(() => {
+    (window as Window & { setLaserSnapshot: (change: object) => void }).setLaserSnapshot({ connected: false, homed: false, state: "Unknown", fault: "TCP bridge disconnected." });
+  });
+  await expect(start).toBeDisabled();
+  await expect(start).toHaveAccessibleDescription(/TCP bridge disconnected/);
+  await page.getByRole("button", { name: "Layer 1 Ebene samt Objekten löschen", exact: true }).click();
+  await expect(page.getByRole("textbox", { name: "Motiv Leistung" })).toHaveValue("23");
+  await page.getByRole("button", { name: "Motiv Ebene samt Objekten löschen", exact: true }).click();
+  await expect(page.getByRole("img", { name: "0 document objects" })).toBeVisible();
+  await page.getByRole("button", { name: "Rückgängig", exact: true }).click();
+  await expect(page.getByRole("img", { name: "1 document objects" })).toBeVisible();
+  expect(pageErrors).toEqual([]);
+});

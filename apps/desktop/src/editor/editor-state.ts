@@ -51,6 +51,7 @@ export type EditorCommand =
   | { type: "paste" }
   | { type: "import"; imported: ImportedDocument }
   | { type: "toggle-layer"; layerId: string }
+  | { type: "delete-layer"; layerId: string }
   | { type: "set-layer-mode"; layerId: string; mode: "line" | "fill" | "image" }
   | { type: "set-layer-color"; layerId: string; color: string }
   | { type: "apply-material-preset"; layerId: string; preset: MaterialPreset }
@@ -80,7 +81,7 @@ function multiply(left: Transform, right: Transform): Transform {
   return [a * g + c * h, b * g + d * h, a * i + c * j, b * i + d * j, a * k + c * l + e, b * k + d * l + f];
 }
 
-function transformSelected(snapshot: EditorSnapshot, delta: Transform): EditorSnapshot {
+export function transformSelected(snapshot: EditorSnapshot, delta: Transform): EditorSnapshot {
   const selected = new Set(snapshot.selectedIds);
   const editableLayers=new Set(snapshot.project.layers.filter(layer=>layer.visible&&!layer.locked).map(layer=>layer.id));
   return { ...snapshot, project: { ...snapshot.project, objects: snapshot.project.objects.map((object) => selected.has(object.id)&&!object.locked&&editableLayers.has(object.layerId) ? { ...object, transform: multiply(delta, object.transform) } : object) } };
@@ -95,6 +96,10 @@ function objectPoints(object: ProjectObject): Array<[number, number]> {
 }
 
 export function selectionCenter(snapshot:EditorSnapshot):{x:number;y:number}|undefined{const selected=new Set(snapshot.selectedIds),points=snapshot.project.objects.filter(object=>selected.has(object.id)&&!object.locked).flatMap(objectPoints);if(!points.length)return undefined;return{x:(Math.min(...points.map(([x])=>x))+Math.max(...points.map(([x])=>x)))/2,y:(Math.min(...points.map(([,y])=>y))+Math.max(...points.map(([,y])=>y)))/2};}
+
+export function scaleSelected(snapshot: EditorSnapshot, scaleX: number, scaleY: number): EditorSnapshot {
+  return transformSelected(snapshot, aroundSelection(snapshot, [scaleX, 0, 0, scaleY, 0, 0]));
+}
 
 function aroundSelection(snapshot: EditorSnapshot, delta: Transform): Transform {
   const selected = new Set(snapshot.selectedIds); const points = snapshot.project.objects.filter(({ id }) => selected.has(id)).flatMap(objectPoints);
@@ -416,7 +421,25 @@ function importIntoProject(snapshot: EditorSnapshot, imported: ImportedDocument)
     while (usedObjects.has(id)) id = `${object.id}-${++suffix}`;
     usedObjects.add(id); return { ...object, id, layerId: layerMap.get(object.layerId) ?? layers[0]?.id ?? snapshot.project.layers[0]?.id ?? "layer-1" };
   });
-  return { project: { ...snapshot.project, layers: [...snapshot.project.layers, ...layers], objects: [...snapshot.project.objects, ...objects] }, selectedIds: objects.map(({ id }) => id) };
+  const vectorIdsByLayer = new Map<string, string[]>();
+  for (const object of objects) {
+    if (object.type === "raster" || object.type === "text") continue;
+    const ids = vectorIdsByLayer.get(object.layerId) ?? [];
+    ids.push(object.id);
+    vectorIdsByLayer.set(object.layerId, ids);
+  }
+  const operations = [...snapshot.project.operations];
+  const usedOperations = new Set(operations.map(({ id }) => id));
+  for (const layer of layers) {
+    const objectIds = vectorIdsByLayer.get(layer.id);
+    if (!objectIds?.length) continue;
+    const baseId = `layer-${layer.id}`.slice(0, 70);
+    let id = baseId, suffix = 1;
+    while (usedOperations.has(id)) id = `${baseId}-${++suffix}`;
+    usedOperations.add(id);
+    operations.push({ id, name: layer.name, kind: "line", objectIds, enabled: true, speedMmPerMin: 1000, powerPercent: 0, passes: 1 });
+  }
+  return { project: { ...snapshot.project, layers: [...snapshot.project.layers, ...layers], objects: [...snapshot.project.objects, ...objects], operations }, selectedIds: objects.map(({ id }) => id) };
 }
 
 export function reduceEditor(history: EditorHistory, command: EditorCommand): EditorHistory {
@@ -501,6 +524,24 @@ export function reduceEditor(history: EditorHistory, command: EditorCommand): Ed
   }
   if (command.type === "paste") return commit(history, paste(history.present, history.clipboard));
   if (command.type === "import") return commit(history, importIntoProject(history.present, command.imported));
+  if (command.type === "delete-layer") {
+    const snapshot = history.present;
+    const project = snapshot.project;
+    if (!project.layers.some(layer => layer.id === command.layerId)) return history;
+    const removedIds = new Set(project.objects.filter(object => object.layerId === command.layerId).map(object => object.id));
+    const layers = project.layers.filter(layer => layer.id !== command.layerId);
+    if (!layers.length) layers.push({ id: command.layerId, name: "Layer 1", visible: true, locked: false });
+    const operations = project.operations.flatMap(operation => {
+      const objectIds = operation.objectIds.filter(id => !removedIds.has(id));
+      if (!objectIds.length) return [];
+      return [{ ...operation, objectIds }];
+    });
+    return commit(history, {
+      ...snapshot,
+      selectedIds: snapshot.selectedIds.filter(id => !removedIds.has(id)),
+      project: { ...project, layers, objects: project.objects.filter(object => !removedIds.has(object.id)), operations }
+    });
+  }
   if (command.type === "toggle-layer") return commit(history, { ...history.present, project: { ...history.present.project, layers: history.present.project.layers.map((layer) => layer.id === command.layerId ? { ...layer, visible: !layer.visible } : layer) } });
   if (command.type === "set-layer-mode") {
     const layer = history.present.project.layers.find(({ id }) => id === command.layerId);
@@ -573,7 +614,7 @@ export function reduceEditor(history: EditorHistory, command: EditorCommand): Ed
   if (command.type === "translate") return commit(history, transformSelected(history.present, [1, 0, 0, 1, command.dxMm, command.dyMm]));
   if (command.type === "scale") {
     if (![command.scaleX, command.scaleY].every((value) => Number.isFinite(value) && value !== 0)) return history;
-    return commit(history, transformSelected(history.present, aroundSelection(history.present,[command.scaleX, 0, 0, command.scaleY, 0, 0])));
+    return commit(history, scaleSelected(history.present, command.scaleX, command.scaleY));
   }
   if (command.type === "rotate") {
     if (!Number.isFinite(command.degrees)) return history;

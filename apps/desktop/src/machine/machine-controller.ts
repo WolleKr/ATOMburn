@@ -2,9 +2,11 @@ import { LineDecoder } from "../grbl/line-decoder.js";
 import { parseGrblLine } from "../grbl/parser.js";
 import { REALTIME, type ByteTransport, type GrblMessage, type GrblState } from "../grbl/protocol.js";
 import { assertEmissionFree, assertPosition, buildJog, buildLaserlessFrame, buildMoveTo, type JogDirection, type Position2D, type WorkspaceBounds } from "./motion-safety.js";
-import { parseGeneratedGrbl } from "../cam/line-cam.js";
-import { H_LASER_02_CODE } from "./approved-calibration.js";
-import { buildCameraMarkCode, H_CAM_MARK_01_BOUNDS, H_CAM_MARK_01_FRAME_CODE, type CameraMarkSettings } from "./approved-camera-marks.js";
+import { buildLineCam, generateGrbl, parseGeneratedGrbl } from "../cam/line-cam.js";
+import { laserOperations } from "../domain/laser-project.js";
+import { parseProject } from "../domain/project.js";
+
+export type ProjectLaserAction = "frame" | "start";
 
 export type MachineAction =
   | { type: "home" } | { type: "unlock" } | { type: "check" }
@@ -13,7 +15,7 @@ export type MachineAction =
   | { type: "refresh" }
   | { type: "frame"; width: number; height: number; feed: number }
   | { type: "hold" } | { type: "resume" } | { type: "abort" };
-export interface MachineSnapshot { connected: boolean; state: GrblState; homed?: boolean; position?: Position2D; fault?: string; transcript: { direction: "rx" | "tx"; text: string }[]; job?: { state:"running"|"held"|"completed"|"failed"|"aborted"; confirmedLines:number; totalLines:number; }; }
+export interface MachineSnapshot { connected: boolean; state: GrblState; homed?: boolean; projectAction?: ProjectLaserAction; pausing?: boolean; position?: Position2D; fault?: string; transcript: { direction: "rx" | "tx"; text: string }[]; job?: { state:"running"|"held"|"completed"|"failed"|"aborted"; confirmedLines:number; totalLines:number; }; }
 
 export class MachineController {
   private decoder = new LineDecoder();
@@ -25,6 +27,10 @@ export class MachineController {
   private fault?: string;
   private connected = false;
   private homed = false;
+  private projectAction?: ProjectLaserAction;
+  private stopping?: Promise<void>;
+  private projectLine?: Promise<void>;
+  private pausing = false;
   private operationActive = false;
   private synchronizing = false;
   private job?: MachineSnapshot["job"];
@@ -38,76 +44,169 @@ export class MachineController {
     if (this.connected) throw new Error("Machine session is already connected.");
     this.decoder=new LineDecoder();this.fault=undefined;this.homed=false;
     this.offData = this.transport.onData((chunk) => this.receive(chunk));
-    this.offDisconnect = this.transport.onDisconnect((reason) => { const moving = new Set<GrblState>(["Run", "Jog", "Hold", "Home"]).has(this.state); this.connected = false; this.state = "Unknown";this.fault??=moving ? `${reason} Accepted motion may continue to its endpoint; use the physical stop and inspect the machine.` : reason; this.wake(); });
+    this.offDisconnect = this.transport.onDisconnect((reason) => {
+      const moving = this.projectAction || new Set<GrblState>(["Run", "Jog", "Hold", "Home"]).has(this.state);
+      this.connected = false;
+      this.homed = false;
+      this.state = "Unknown";
+      this.fault ??= moving ? `${reason} Der Controller kann bereits empfangene Bewegungen fortsetzen. Maschine vor einem Neustart prüfen.` : reason;
+      this.wake();
+      this.wakeJobWaiters();
+    });
     this.synchronizing = true;
-    await this.transport.connect(); this.connected = true;
-    await this.queryStatus(); this.synchronizing = false;
+    try {
+      await this.transport.connect();
+      this.connected = true;
+      if (this.statusLineEnding) {
+        // Let the LaserCam bridge settle before asking its USB controller for status.
+        await new Promise(resolve => setTimeout(resolve, 250));
+        if (!this.connected) throw new Error(this.fault ?? "Die Verbindung zur LaserCam wurde unterbrochen.");
+        await this.queryStatus(5_000, "LaserCam über TCP erreicht, aber keine GRBL-Statusantwort. USB-Verbindung zum Laser und Stromversorgung prüfen.");
+      } else {
+        await this.queryStatus();
+      }
+      if (!this.connected) throw new Error(this.fault ?? "Machine connection was lost.");
+      return this.snapshot();
+    } catch (error) {
+      await this.disconnect().catch(() => undefined);
+      throw error;
+    } finally { this.synchronizing = false; }
+  }
+
+  async disconnect(): Promise<void> { if (this.projectAction && this.connected) await this.stopProjectMotion().catch(() => undefined); this.offData?.(); this.offDisconnect?.(); await this.transport.disconnect(); this.connected = false; this.state = "Unknown";this.homed=false; }
+
+  snapshot(): MachineSnapshot { return { connected: this.connected, state: this.state, homed:this.homed, projectAction:this.projectAction, pausing:this.pausing, position: this.position && { ...this.position }, fault: this.fault, transcript: this.transcript.slice(-300), job:this.job&&{...this.job} }; }
+
+  async executeProject(action: ProjectLaserAction, input: unknown): Promise<MachineSnapshot> {
+    if (!this.connected || this.state !== "Idle" || this.operationActive) {
+      throw new Error("Rahmen und Start benötigen eine freie Verbindung im Zustand Idle.");
+    }
+    const project = parseProject(input);
+    const operations = laserOperations(project);
+    if (!operations.length) throw new Error("Den sichtbaren Objekten in der Ebenenliste eine Bearbeitung zuweisen.");
+    if (operations.some(operation => operation.kind === "image")) throw new Error("Rasterbilder für die direkte Ausgabe zuerst vektorisieren.");
+    const objectIds = new Set(operations.flatMap(operation => operation.objectIds));
+    if (action === "start" && project.objects.some(object => object.type === "text" && objectIds.has(object.id))) {
+      throw new Error("Text für die direkte Ausgabe zuerst im SVG-Editor in Pfade umwandeln.");
+    }
+
+    this.operationActive = true;
+    this.projectAction = action;
+    this.job = undefined;
+    this.fault = undefined;
+    this.messages.splice(0, Math.max(0, this.messages.length - 300));
+    this.transcript = this.transcript.slice(-300);
+    let motionStarted = false;
+    try {
+      const profile = await this.readProjectProfile();
+      if (action === "start" && !profile.laserMode) throw new Error("Der Controller muss für den Start im Lasermodus ($32=1) sein.");
+      if (action === "start" && operations.some(operation => operation.speedMmPerMin < 1 || operation.speedMmPerMin > profile.maxFeed)) {
+        throw new Error(`Der Vorschub der Ebenen muss zwischen 1 und ${profile.maxFeed} mm/min liegen.`);
+      }
+      const cam = buildLineCam({ ...project, operations }, { maxPower: profile.maxPower, laserMode: true }, undefined, 250_000);
+      const bounds = {
+        width: Math.min(this.bounds.width, profile.width),
+        height: Math.min(this.bounds.height, profile.height),
+        minX: 0,
+        minY: 0
+      };
+      for (const [x, y] of cam.frame) assertPosition({ x, y }, bounds);
+      this.requireProjectConnection();
+      if (action === "frame") {
+        const feed = Math.min(3000, profile.maxFeed);
+        const corners = cam.frame.filter(([x, y], i, points) => !i || x !== points[i - 1]![0] || y !== points[i - 1]![1]);
+        const moves = corners.map(([x, y]) => buildMoveTo({ x, y }, feed, bounds));
+        await this.sendLine("M5");
+        motionStarted = true;
+        for (const line of moves) {
+          this.requireProjectConnection();
+          await this.sendLine(line);
+          await this.waitForProjectIdle(90_000);
+        }
+      } else {
+        const code = generateGrbl(cam);
+        const parsed = parseGeneratedGrbl(code);
+        if (!parsed.maxPowerValue) throw new Error("In der Ebenenliste zuerst die Laserleistung einstellen.");
+        if (parsed.maxPowerValue > profile.maxPower || parsed.maxFeedMmPerMin <= 0 || parsed.maxFeedMmPerMin > profile.maxFeed) {
+          throw new Error("Leistung oder Vorschub überschreitet die Controllergrenzen.");
+        }
+        for (const { x, y } of parsed.motions) assertPosition({ x, y }, bounds);
+        const lines = code.trim().split(/\r?\n/);
+        this.job = { state: "running", confirmedLines: 0, totalLines: lines.length };
+        motionStarted = true;
+        for (const line of lines) {
+          if (this.job.state !== "running") await this.waitUntilJobRunnable();
+          this.requireProjectConnection();
+          this.projectLine = this.sendProjectLine(line, 30_000);
+          try { await this.projectLine; }
+          finally { this.projectLine = undefined; }
+          this.job.confirmedLines++;
+        }
+        await this.waitForProjectIdle(Math.max(210_000, (cam.estimatedSeconds + 30) * 1000));
+        this.job.state = "completed";
+      }
+    } catch (error) {
+      if (this.job && this.job.state !== "aborted") this.job.state = "failed";
+      this.fault = error instanceof Error ? error.message : "Laser job failed.";
+      if (motionStarted && this.connected && !this.stopping) await this.stopProjectMotion().catch(() => undefined);
+      throw error;
+    } finally {
+      this.projectAction = undefined;
+      this.operationActive = false;
+      this.wakeJobWaiters();
+    }
     return this.snapshot();
   }
 
-  async disconnect(): Promise<void> { this.offData?.(); this.offDisconnect?.(); await this.transport.disconnect(); this.connected = false; this.state = "Unknown";this.homed=false; }
-
-  snapshot(): MachineSnapshot { return { connected: this.connected, state: this.state, homed:this.homed, position: this.position && { ...this.position }, fault: this.fault, transcript: this.transcript.slice(-300), job:this.job&&{...this.job} }; }
-
-  async readLaserSettings():Promise<{maxPower:number;laserMode:boolean}>{
-    if(!this.connected||this.state!=="Idle"||this.operationActive)throw new Error("Controller settings require an exclusive Idle session.");
-    this.operationActive=true;try{const start=this.messages.length;await this.sendLine("$$");const settings=this.messages.slice(start).filter((message):message is Extract<GrblMessage,{type:"setting"}>=>message.type==="setting");const maxPower=Number(settings.find(({key})=>key===30)?.value),laserMode=Number(settings.find(({key})=>key===32)?.value)===1;if(!Number.isFinite(maxPower)||maxPower<=0)throw new Error("Controller did not return a valid $30.");return{maxPower,laserMode};}finally{this.operationActive=false;}
+  private requireProjectConnection(): void {
+    if (!this.connected || this.stopping || this.job?.state === "aborted" || this.job?.state === "failed") {
+      throw new Error(this.fault ?? "Laser job aborted. Reconnect and home before restarting.");
+    }
+    if (["Alarm", "Door", "Sleep", "Unknown"].includes(this.state)) throw new Error(`Laser stopped in GRBL state ${this.state}.`);
   }
 
-  async readSupervisedMachineProfile():Promise<{maxPower:number;laserMode:boolean;widthMm:number;heightMm:number}>{
-    if(!this.connected||this.state!=="Idle"||this.operationActive)throw new Error("Controller profile requires an exclusive Idle session.");
-    this.operationActive=true;try{const start=this.messages.length;await this.sendLine("$$");const settings=this.messages.slice(start).filter((message):message is Extract<GrblMessage,{type:"setting"}>=>message.type==="setting");const value=(key:number)=>Number(settings.find(setting=>setting.key===key)?.value);const maxPower=value(30),laserMode=value(32)===1,widthMm=value(130),heightMm=value(131);if(![maxPower,widthMm,heightMm].every(number=>Number.isFinite(number)&&number>0))throw new Error("Controller did not return valid $30/$130/$131 settings.");return{maxPower,laserMode,widthMm,heightMm};}finally{this.operationActive=false;}
+  private async readProjectProfile() {
+    const status = await this.queryStatus();
+    this.requireProjectConnection();
+    if (status.state !== "Idle") throw new Error("Der Laser muss für den Auftrag bereit sein.");
+    const start = this.messages.length;
+    await this.sendLine("$$");
+    const settings = new Map(this.messages.slice(start).flatMap(message => message.type === "setting" ? [[message.key, Number(message.value)] as const] : []));
+    const maxPower = settings.get(30) ?? NaN;
+    const width = settings.get(130) ?? NaN, height = settings.get(131) ?? NaN;
+    const maxFeed = Math.min(settings.get(110) ?? NaN, settings.get(111) ?? NaN);
+    if (![maxPower, width, height, maxFeed].every(value => Number.isFinite(value) && value > 0)) throw new Error("Die Maschinenparameter konnten nicht vollständig gelesen werden.");
+    this.requireProjectConnection();
+    const modalStart = this.messages.length;
+    await this.sendLine("$G");
+    const modal = this.messages.slice(modalStart).find(message => message.type === "unknown" && message.raw.startsWith("[GC:"));
+    if (modal?.type !== "unknown" || !/\bG54\b/.test(modal.raw) || !/\bG94\b/.test(modal.raw)) throw new Error("Der Laserauftrag benötigt den GRBL-Arbeitsnullpunkt G54 und Vorschubmodus G94.");
+    return { maxPower, laserMode: settings.get(32) === 1, width, height, maxFeed };
   }
 
-  async runApprovedFirstMark(code:string,onProgress?:()=>void):Promise<MachineSnapshot>{
-    if(!this.connected||this.state!=="Idle"||this.operationActive)throw new Error("Approved job requires an exclusive Idle session.");
-    if(code!==H_LASER_02_CODE)throw new Error("H-LASER-02 must remain byte-for-byte identical to the fixed 10 mm / S200 calibration mark.");
-    const parsed=parseGeneratedGrbl(code);const motions=parsed.motions.filter(({mode})=>mode==="G1");if(motions.length!==1||Math.hypot(motions[0]!.x-30,motions[0]!.y-35)!==10)throw new Error("H-LASER-02 motion validation failed.");
-    const lines=code.trim().split(/\r?\n/);this.operationActive=true;this.job={state:"running",confirmedLines:0,totalLines:lines.length};
-    try{for(const line of lines){await this.waitUntilJobRunnable();await this.sendApprovedJobLine(line);this.job.confirmedLines++;onProgress?.();if(line.startsWith("G1 "))await this.waitForIdle(10_000);}await this.waitUntilJobRunnable();await this.sendLine("M5");await this.sendLine("$H",60_000);await this.queryStatus();this.homed=true;this.job.state="completed";return this.snapshot();}catch(error){if(this.job.state!=="aborted"){this.job.state="failed";this.fault=error instanceof Error?error.message:"Job or final homing failed.";}throw error;}finally{this.operationActive=false;this.wakeJobWaiters();}
-  }
-  async frameFirstMarkTarget():Promise<MachineSnapshot>{if(!this.connected||this.state!=="Idle"||this.operationActive)throw new Error("Target framing requires an exclusive Idle session.");this.operationActive=true;try{for(const line of ["M5","G21","G90","G0 X30 Y35"]){await this.sendLine(line);}await this.waitForIdle(20_000);if(!this.position)throw new Error("Target position was not confirmed.");for(const line of buildLaserlessFrame(this.position,10,10,3000,this.bounds)){await this.sendLine("M5");await this.sendLine(line);await this.waitForIdle(20_000);}return this.snapshot();}finally{this.operationActive=false;}}
-
-  async frameCameraMarkTarget():Promise<MachineSnapshot>{
-    if(!this.connected||this.state!=="Idle"||this.operationActive)throw new Error("Camera-mark framing requires an exclusive Idle session.");
-    assertPosition({x:H_CAM_MARK_01_BOUNDS.minX,y:H_CAM_MARK_01_BOUNDS.minY},this.bounds);assertPosition({x:H_CAM_MARK_01_BOUNDS.maxX,y:H_CAM_MARK_01_BOUNDS.maxY},this.bounds);assertEmissionFree(H_CAM_MARK_01_FRAME_CODE);
-    this.operationActive=true;try{for(const line of H_CAM_MARK_01_FRAME_CODE){await this.sendLine(line);if(line.startsWith("G0 ")||line.startsWith("$J="))await this.waitForIdle(20_000);}return this.snapshot();}finally{this.operationActive=false;}
-  }
-
-  async runApprovedCameraMarks(code:string,settings:CameraMarkSettings,onProgress?:()=>void):Promise<MachineSnapshot>{
-    if(!this.connected||this.state!=="Idle"||this.operationActive)throw new Error("Approved camera-mark job requires an exclusive Idle session.");
-    if(code!==buildCameraMarkCode(settings))throw new Error("H-CAM-MARK-01 must match the approved five-X settings exactly.");
-    const parsed=parseGeneratedGrbl(code);if(parsed.maxFeedMmPerMin!==settings.speedMmPerMin)throw new Error("H-CAM-MARK-01 feed validation failed.");for(const motion of parsed.motions)assertPosition({x:motion.x,y:motion.y},this.bounds);
-    const lines=code.trim().split(/\r?\n/);this.operationActive=true;this.job={state:"running",confirmedLines:0,totalLines:lines.length};
-    try{for(const line of lines){await this.waitUntilJobRunnable();await this.sendApprovedJobLine(line);this.job.confirmedLines++;onProgress?.();if(line.startsWith("G1 "))await this.waitForIdle(15_000);}await this.waitUntilJobRunnable();await this.sendLine("M5");await this.sendLine("$H",60_000);await this.queryStatus();this.homed=true;this.job.state="completed";return this.snapshot();}catch(error){if(this.job.state!=="aborted"){this.job.state="failed";this.fault=error instanceof Error?error.message:"Camera-mark job failed.";}throw error;}finally{this.operationActive=false;this.wakeJobWaiters();}
+  private async waitForProjectIdle(timeoutMs: number): Promise<void> {
+    let deadline = Date.now() + timeoutMs;
+    for (;;) {
+      if (this.job?.state === "held") {
+        const pausedAt = Date.now();
+        await this.waitUntilJobRunnable();
+        deadline += Date.now() - pausedAt;
+      }
+      this.requireProjectConnection();
+      await this.queryStatus();
+      this.requireProjectConnection();
+      if (this.state === "Idle" && this.job?.state !== "held") return;
+      if (Date.now() >= deadline && this.job?.state !== "held") throw new Error("Laser motion timed out.");
+      await new Promise(resolve => setTimeout(resolve, 75));
+    }
   }
 
-  async frameApprovedJobBounds(box:{minX:number;minY:number;maxX:number;maxY:number}):Promise<MachineSnapshot>{
-    if(!this.connected||this.state!=="Idle"||this.operationActive)throw new Error("Job framing requires an exclusive Idle session.");
-    const start={x:box.minX,y:box.minY};assertPosition(start,this.bounds);assertPosition({x:box.maxX,y:box.maxY},this.bounds);const width=box.maxX-box.minX,height=box.maxY-box.minY;
-    this.operationActive=true;try{for(const line of ["M5","G21","G90",`G0 X${Number(box.minX.toFixed(4))} Y${Number(box.minY.toFixed(4))}`])await this.sendLine(line);await this.waitForIdle(20_000);for(const line of buildLaserlessFrame(start,width,height,3000,this.bounds)){await this.sendLine("M5");await this.sendLine(line);await this.waitForIdle(20_000);}return this.snapshot();}finally{this.operationActive=false;}
-  }
-
-  async runApprovedGeneratedCheck(code:string,onProgress?:()=>void):Promise<MachineSnapshot>{
-    if(!this.connected||this.state!=="Idle"||this.operationActive)throw new Error("Approved Check-mode job requires an exclusive Idle session.");
-    const parsed=parseGeneratedGrbl(code);const lines=code.trim().split(/\r?\n/);if(lines.length>5_000)throw new Error("Supervised generated job exceeds the 5000-line limit.");if(parsed.maxFeedMmPerMin>1_000)throw new Error("Supervised generated job exceeds the 1000 mm/min limit.");for(const motion of parsed.motions)assertPosition({x:motion.x,y:motion.y},this.bounds);
-    this.operationActive=true;this.job={state:"running",confirmedLines:0,totalLines:lines.length};let checkEntered=false,exitAttempted=false;
-    try{
-      await this.sendLine("$C");await this.waitForState(new Set(["Check"]),3_000);checkEntered=true;
-      for(const line of lines){await this.sendApprovedJobLine(line,10_000);this.job.confirmedLines++;onProgress?.();}
-      exitAttempted=true;await this.leaveCheckModeAfterApprovedCheck();
-      this.job.state="completed";return this.snapshot();
-    }catch(error){
-      if(this.connected&&!exitAttempted&&(checkEntered||this.snapshot().state==="Check"))await this.leaveCheckModeAfterApprovedCheck().catch(()=>undefined);
-      this.job.state="failed";this.fault=error instanceof Error?error.message:"Check-mode job failed.";throw error;
-    }finally{this.operationActive=false;}
-  }
-
-  async runApprovedGeneratedJob(code:string,onProgress?:()=>void):Promise<MachineSnapshot>{
-    if(!this.connected||this.state!=="Idle"||this.operationActive)throw new Error("Approved generated job requires an exclusive Idle session.");
-    const parsed=parseGeneratedGrbl(code);const lines=code.trim().split(/\r?\n/);if(lines.length>5_000)throw new Error("Supervised generated job exceeds the 5000-line limit.");if(parsed.maxFeedMmPerMin>1_000)throw new Error("Supervised generated job exceeds the 1000 mm/min limit.");for(const motion of parsed.motions)assertPosition({x:motion.x,y:motion.y},this.bounds);
-    this.operationActive=true;this.job={state:"running",confirmedLines:0,totalLines:lines.length};
-    try{for(const line of lines){await this.waitUntilJobRunnable();await this.sendApprovedJobLine(line);this.job.confirmedLines++;onProgress?.();}await this.waitUntilJobRunnable();await this.sendLine("M5");await this.waitForIdle(210_000);this.job.state="completed";return this.snapshot();}catch(error){if(this.job.state!=="aborted"){this.job.state="failed";this.fault=error instanceof Error?error.message:"Generated job failed.";}throw error;}finally{this.operationActive=false;this.wakeJobWaiters();}
+  private stopProjectMotion(): Promise<void> {
+    if (this.stopping) return this.stopping;
+    if (this.job?.state === "running" || this.job?.state === "held") this.job.state = "aborted";
+    this.wakeJobWaiters();
+    this.stopping = this.abort().finally(() => { this.stopping = undefined; });
+    return this.stopping;
   }
 
   async execute(action: MachineAction): Promise<MachineSnapshot> {
@@ -120,16 +219,42 @@ export class MachineController {
   }
 
   private async executeAction(action: MachineAction): Promise<MachineSnapshot> {
-    if (action.type === "abort") { if(this.job?.state==="running"||this.job?.state==="held")this.job.state="aborted";this.wakeJobWaiters();await this.abort();return this.snapshot(); }
+    if (action.type === "abort") { if (this.projectAction) { await this.stopProjectMotion(); return this.snapshot(); } if(this.job?.state==="running"||this.job?.state==="held")this.job.state="aborted";this.wakeJobWaiters();await this.abort();return this.snapshot(); }
     if (action.type === "hold") {
       const activeJob=this.job?.state==="running";
-      if (!activeJob&&!new Set<GrblState>(["Run", "Jog"]).has(this.state)) throw new Error("Hold requires Run or Jog, or an active job session.");
+      if (this.pausing || this.projectAction === "frame" || (!activeJob && (this.projectAction || !new Set<GrblState>(["Run", "Jog"]).has(this.state)))) throw new Error("Hold requires Run or Jog, or an active job session.");
+      this.pausing = true;
       if(activeJob)this.job!.state="held";
-      try{await this.writeRealtime(REALTIME.hold, "!");await this.waitForState(new Set(["Hold"]),3_000);return this.snapshot();}
+      try {
+        // The LaserCam may acknowledge a realtime command's newline. Do not mix it with a pending job line.
+        if (activeJob) {
+          await this.projectLine;
+          this.requireProjectConnection();
+        }
+        await this.writeRealtime(REALTIME.hold, "!");
+        await this.waitForState(new Set(activeJob ? ["Hold", "Idle"] : ["Hold"]), 3_000);
+        return this.snapshot();
+      }
       catch(error){if(this.job?.state==="held")this.job.state="failed";this.wakeJobWaiters();throw error;}
+      finally { this.pausing = false; }
     }
-    if (action.type === "resume") { if (this.state !== "Hold"||this.job?.state==="running") throw new Error("Resume requires a confirmed Hold for the active motion or job."); await this.writeRealtime(REALTIME.resume, "~"); await this.waitForState(new Set(["Run", "Jog", "Idle"]), 3_000);if(this.job?.state==="held")this.job.state="running";this.wakeJobWaiters();return this.snapshot(); }
-    if (action.type === "home") { if (!new Set<GrblState>(["Idle", "Alarm"]).has(this.state)) throw new Error("Home requires Idle or Alarm."); await this.sendLine("$H", 60_000); await this.queryStatus();this.homed=true; return this.snapshot(); }
+    if (action.type === "resume") {
+      const pausedJob = this.job?.state === "held";
+      if (this.pausing || (this.state !== "Hold" && !(pausedJob && this.state === "Idle"))) throw new Error("Resume requires a confirmed pause.");
+      if (pausedJob) this.requireProjectConnection();
+      if (this.state === "Hold") {
+        await this.writeRealtime(REALTIME.resume, "~");
+        await this.waitForState(new Set(["Run", "Jog", "Idle"]), 3_000);
+      }
+      if (this.job?.state === "held" && !this.stopping) this.job.state = "running";
+      this.wakeJobWaiters();
+      return this.snapshot();
+    }
+    if (action.type === "home") { if (!new Set<GrblState>(["Idle", "Alarm"]).has(this.state)) throw new Error("Home requires Idle or Alarm."); this.homed = false;
+      await this.sendLine("$H", 60_000);
+      const status = await this.queryStatus();
+      this.homed = status.state === "Idle";
+      return this.snapshot(); }
     if (action.type === "unlock") { if (this.state !== "Alarm") throw new Error("Unlock requires Alarm and physical inspection."); await this.sendLine("$X"); await this.queryStatus(); return this.snapshot(); }
     if (action.type === "check") { if (!new Set<GrblState>(["Idle", "Check"]).has(this.state)) throw new Error("Check mode requires Idle or Check."); await this.sendLine("$C"); await this.queryStatus(); return this.snapshot(); }
     if (action.type === "refresh") { await this.queryStatus(); return this.snapshot(); }
@@ -142,32 +267,67 @@ export class MachineController {
   }
 
   private async abort(): Promise<void> {
-    if (!new Set<GrblState>(["Run", "Jog", "Hold"]).has(this.state)&&this.job?.state!=="running"&&this.job?.state!=="held"&&this.job?.state!=="aborted") throw new Error("Abort requires active or held motion, or an active job session.");
-    await this.writeRealtime(REALTIME.hold, "!");
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    await this.writeRealtime(REALTIME.reset, "CTRL-X");
-    this.connected = false; this.state = "Unknown";this.homed=false; this.fault = "Motion aborted; reconnect and re-home required.";
-    await this.transport.disconnect().catch(() => undefined);
+    if (!this.projectAction && !new Set<GrblState>(["Run", "Jog", "Hold"]).has(this.state)&&this.job?.state!=="running"&&this.job?.state!=="held"&&this.job?.state!=="aborted") throw new Error("Abort requires active or held motion, or an active job session.");
+    try {
+      await this.writeRealtime(REALTIME.hold, "!");
+      await new Promise(resolve => setTimeout(resolve, 100));
+    } finally {
+      try { await this.writeRealtime(REALTIME.reset, "CTRL-X"); }
+      finally {
+        this.connected = false;
+        this.state = "Unknown";
+        this.homed = false;
+        this.fault ??= "Motion aborted; reconnect and re-home required.";
+        this.wake();
+        this.wakeJobWaiters();
+        await this.transport.disconnect().catch(() => undefined);
+      }
+    }
   }
 
-  private receive(chunk: Uint8Array): void {try{for (const line of this.decoder.push(chunk)) { const message = parseGrblLine(line); this.messages.push(message); this.transcript.push({ direction: "rx", text: line }); if (message.type === "status") { this.state = message.status.state; const point = message.status.workPosition ?? message.status.machinePosition; if (point) this.position = { x: point[0], y: point[1] }; } else if (message.type === "alarm") { this.state = "Alarm"; this.fault = `ALARM:${message.code}`; } else if (message.type === "welcome") { this.state = "Unknown"; this.position = undefined; if (!this.synchronizing) { this.connected = false; this.fault = "Unexpected controller reset."; } } this.wake(); }}catch{this.connected=false;this.state="Unknown";this.fault="Invalid non-UTF-8 data received on the GRBL channel; the session was disconnected without sending a job.";this.wake();void this.transport.disconnect().catch(()=>undefined);}}
+  private receive(chunk: Uint8Array): void {
+    try {
+      for (const line of this.decoder.push(chunk)) {
+        const message = parseGrblLine(line);
+        this.messages.push(message);
+        this.transcript.push({ direction: "rx", text: line });
+        if (message.type === "status") {
+          this.state = message.status.state;
+          const point = message.status.workPosition ?? message.status.machinePosition;
+          if (point) this.position = { x: point[0], y: point[1] };
+        } else if (message.type === "alarm") {
+          this.state = "Alarm";
+          this.homed = false;
+          this.fault = "ALARM:" + message.code;
+        } else if (message.type === "welcome") {
+          this.state = "Unknown";
+          this.position = undefined;
+          this.homed = false;
+          if (!this.synchronizing && !this.stopping) {
+            this.connected = false;
+            this.fault = "Unexpected controller reset.";
+            this.wakeJobWaiters();
+          }
+        }
+        this.wake();
+      }
+    } catch {
+      this.connected = false;
+      this.homed = false;
+      this.state = "Unknown";
+      this.fault = "Invalid non-UTF-8 data received on the GRBL channel.";
+      this.wake();
+      this.wakeJobWaiters();
+      void this.transport.disconnect().catch(() => undefined);
+    }
+  }
   private wake(): void { for (const waiter of this.waiters) waiter(); }
   private wakeJobWaiters():void{for(const waiter of this.jobWaiters)waiter();this.jobWaiters.clear();}
-  private async waitUntilJobRunnable():Promise<void>{while(this.job?.state==="held")await new Promise<void>(resolve=>this.jobWaiters.add(resolve));if(this.job?.state==="aborted"||!this.connected)throw new Error("Job aborted; reconnect and re-home required.");}
-  private async waitAfter(start: number, predicate: (message: GrblMessage) => boolean, timeoutMs: number): Promise<GrblMessage> { const deadline = Date.now() + timeoutMs; while (Date.now() < deadline) { const found = this.messages.slice(start).find(predicate); if (found) return found; if (!this.connected) throw new Error(this.fault ?? "Transport disconnected."); await new Promise<void>((resolve) => { const timer = setTimeout(() => { this.waiters.delete(done); resolve(); }, Math.max(1, Math.min(50, deadline - Date.now()))); const done = () => { clearTimeout(timer); this.waiters.delete(done); resolve(); }; this.waiters.add(done); }); } throw new Error("Controller response timed out."); }
-  private async leaveCheckModeAfterApprovedCheck():Promise<void>{
-    const start=this.messages.length;this.synchronizing=true;
-    try{
-      this.transcript.push({direction:"tx",text:"$C"});await this.transport.write(new TextEncoder().encode("$C\n"));
-      const response=await this.waitAfter(start,message=>message.type==="ok"||message.type==="error"||message.type==="alarm"||message.type==="welcome",5_000);
-      if(response.type==="error")throw new Error(`Controller error:${response.code}`);if(response.type==="alarm")throw new Error(`Controller ALARM:${response.code}`);
-      const resetDeadline=Date.now()+750;while(Date.now()<resetDeadline&&!this.messages.slice(start).some(message=>message.type==="welcome"))await new Promise(resolve=>setTimeout(resolve,25));
-      await this.waitForState(new Set(["Idle","Alarm"]),5_000);
-    }finally{this.synchronizing=false;}
-  }
+  private async waitUntilJobRunnable():Promise<void>{while(this.connected&&this.job?.state==="held")await new Promise<void>(resolve=>this.jobWaiters.add(resolve));if(this.job?.state==="aborted"||!this.connected)throw new Error("Job aborted; reconnect and re-home required.");}
+  private async waitAfter(start: number, predicate: (message: GrblMessage) => boolean, timeoutMs: number, timeoutMessage = "Controller response timed out."): Promise<GrblMessage> { const deadline = Date.now() + timeoutMs; while (Date.now() < deadline) { const found = this.messages.slice(start).find(predicate); if (found) return found; if (!this.connected) throw new Error(this.fault ?? "Transport disconnected."); await new Promise<void>((resolve) => { const timer = setTimeout(() => { this.waiters.delete(done); resolve(); }, Math.max(1, Math.min(50, deadline - Date.now()))); const done = () => { clearTimeout(timer); this.waiters.delete(done); resolve(); }; this.waiters.add(done); }); } throw new Error(timeoutMessage); }
   private async sendLine(line: string, timeoutMs = 5_000): Promise<void> { assertEmissionFree([line]); const start = this.messages.length; this.transcript.push({ direction: "tx", text: line }); await this.transport.write(new TextEncoder().encode(`${line}\n`)); const response = await this.waitAfter(start, (message) => message.type === "ok" || message.type === "error" || message.type === "alarm" || message.type === "welcome", timeoutMs); if (response.type !== "ok") throw new Error(response.type === "error" ? `Controller error:${response.code}` : response.type === "alarm" ? `Controller ALARM:${response.code}` : "Controller reset unexpectedly."); }
-  private async sendApprovedJobLine(line:string,timeoutMs=5_000):Promise<void>{const start=this.messages.length;this.transcript.push({direction:"tx",text:line});await this.transport.write(new TextEncoder().encode(`${line}\n`));const response=await this.waitAfter(start,message=>message.type==="ok"||message.type==="error"||message.type==="alarm"||message.type==="welcome",timeoutMs);if(response.type!=="ok")throw new Error(response.type==="error"?`Controller error:${response.code}`:response.type==="alarm"?`Controller ALARM:${response.code}`:"Controller reset unexpectedly.");}
-  private async queryStatus(): Promise<void> { const start = this.messages.length; this.transcript.push({ direction: "tx", text: "?" }); await this.transport.write(this.statusLineEnding ? Uint8Array.of(REALTIME.status, 0x0a) : Uint8Array.of(REALTIME.status)); const status = await this.waitAfter(start, (message) => message.type === "status", 3_000); if (this.statusLineEnding && status.type === "status" && status.status.state !== "Run" && status.status.state !== "Hold") await this.waitAfter(start, (message) => message.type === "ok", 250).catch(() => undefined); }
+  private async sendProjectLine(line:string,timeoutMs=5_000):Promise<void>{const start=this.messages.length;this.transcript.push({direction:"tx",text:line});await this.transport.write(new TextEncoder().encode(`${line}\n`));const response=await this.waitAfter(start,message=>message.type==="ok"||message.type==="error"||message.type==="alarm"||message.type==="welcome",timeoutMs);if(response.type!=="ok")throw new Error(response.type==="error"?`Controller error:${response.code}`:response.type==="alarm"?`Controller ALARM:${response.code}`:"Controller reset unexpectedly.");}
+  private async queryStatus(timeoutMs = 3_000, timeoutMessage?: string) { const start = this.messages.length; this.transcript.push({ direction: "tx", text: "?" }); await this.transport.write(this.statusLineEnding ? Uint8Array.of(REALTIME.status, 0x0a) : Uint8Array.of(REALTIME.status)); const status = await this.waitAfter(start, (message) => message.type === "status", timeoutMs, timeoutMessage); if (this.statusLineEnding && status.type === "status" && status.status.state !== "Run" && status.status.state !== "Hold") await this.waitAfter(start, (message) => message.type === "ok", 250).catch(() => undefined); if (status.type !== "status") throw new Error("GRBL status unavailable."); return status.status; }
   private async writeRealtime(byte: number, label: string): Promise<void> { this.transcript.push({ direction: "tx", text: label }); await this.transport.write(this.statusLineEnding ? Uint8Array.of(byte, 0x0a) : Uint8Array.of(byte)); }
   private async waitForState(states: Set<GrblState>, timeoutMs: number): Promise<void> { const deadline = Date.now() + timeoutMs; while (Date.now() < deadline) { await this.queryStatus(); if (states.has(this.state)) return; await new Promise((resolve) => setTimeout(resolve, 75)); } throw new Error("Machine state transition timed out."); }
   private async waitForIdle(timeoutMs: number): Promise<void> { await this.waitForState(new Set(["Idle"]), timeoutMs); }

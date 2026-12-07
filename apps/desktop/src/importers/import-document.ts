@@ -66,24 +66,76 @@ function cubic(p0:[number,number],p1:[number,number],p2:[number,number],p3:[numb
   return Array.from({length:12},(_,index)=>{const t=(index+1)/12,u=1-t;return [u*u*u*p0[0]+3*u*u*t*p1[0]+3*u*t*t*p2[0]+t*t*t*p3[0],u*u*u*p0[1]+3*u*u*t*p1[1]+3*u*t*t*p2[1]+t*t*t*p3[1]];});
 }
 
+function ellipticalArc(start: [number, number], end: [number, number], command: SvgCommand): [number, number][] {
+  if (start[0] === end[0] && start[1] === end[1]) return [];
+  let rx = Math.abs(command.rx ?? 0), ry = Math.abs(command.ry ?? 0);
+  if (!rx || !ry) return [end];
+
+  // SVG 1.1 F.6.5–6 converts the endpoints into the ellipse's center and sweep.
+  const rotation = (command.xAxisRotation ?? 0) * Math.PI / 180;
+  const cos = Math.cos(rotation), sin = Math.sin(rotation);
+  const dx = (start[0] - end[0]) / 2, dy = (start[1] - end[1]) / 2;
+  const x = cos * dx + sin * dy, y = -sin * dx + cos * dy;
+  const scale = Math.max(1, Math.hypot(x / rx, y / ry));
+  rx *= scale; ry *= scale;
+  const ux = x / rx, uy = y / ry;
+  const distanceSquared = ux * ux + uy * uy;
+  const sign = command.largeArc === command.sweep ? -1 : 1;
+  const centerFactor = sign * Math.sqrt(Math.max(0, 1 / distanceSquared - 1));
+  const cx = centerFactor * uy, cy = -centerFactor * ux;
+  const first = Math.atan2(uy - cy, ux - cx);
+  const last = Math.atan2(-uy - cy, -ux - cx);
+  const turn = 2 * Math.PI;
+  const direction = command.sweep ? 1 : -1;
+  const sweep = ((direction * (last - first)) % turn + turn) % turn;
+  const centerX = (start[0] + end[0]) / 2 + cos * rx * cx - sin * ry * cy;
+  const centerY = (start[1] + end[1]) / 2 + sin * rx * cx + cos * ry * cy;
+  if (![sweep, centerX, centerY].every(Number.isFinite)) throw new Error("SVG arc contains unrepresentable coordinates.");
+  const segments = Math.max(1, Math.ceil(sweep / (Math.PI / 72)));
+  const samples = Array.from({ length: segments - 1 }, (_, index): [number, number] => {
+    const theta = first + direction * sweep * (index + 1) / segments;
+    const arcX = rx * Math.cos(theta), arcY = ry * Math.sin(theta);
+    return [centerX + cos * arcX - sin * arcY, centerY + sin * arcX + cos * arcY];
+  });
+  return [...samples, end];
+}
+
+function reflect(point: [number, number], control?: [number, number]): [number, number] {
+  return control ? [2 * point[0] - control[0], 2 * point[1] - control[1]] : point;
+}
+
 function flattenSvgPath(data: string, diagnostics: ImportDiagnostic[]): Array<{points:[number,number][];closed:boolean}> {
   let commands: SvgCommand[];
   try { commands = makeAbsolute(parseSVG(data)); } catch { diagnostics.push({severity:"warning",code:"SVG_PATH_INVALID",message:"A malformed SVG path was skipped."}); return []; }
-  const paths:Array<{points:[number,number][];closed:boolean}>=[]; let points:[number,number][]=[]; let current:[number,number]=[0,0]; let start:[number,number]=[0,0]; let arcCount=0;
+  const paths:Array<{points:[number,number][];closed:boolean}>=[]; let points:[number,number][]=[]; let current:[number,number]=[0,0]; let start:[number,number]=[0,0];
+  let cubicControl: [number, number] | undefined;
+  let quadraticControl: [number, number] | undefined;
   const finish=(closed=false)=>{if(points.length>=2)paths.push({points,closed});points=[];};
-  for(const command of commands){ const end:[number,number]=[command.x??current[0],command.y??current[1]];
-    if(command.code==="M"){finish();points=[end];start=end;}
-    else if(command.code==="L"||command.code==="H"||command.code==="V")points.push(end);
-    else if(command.code==="C")points.push(...cubic(current,[command.x1??current[0],command.y1??current[1]],[command.x2??end[0],command.y2??end[1]],end));
-    else if(command.code==="Q"){const p1:[number,number]=[command.x1??current[0],command.y1??current[1]];points.push(...cubic(current,[current[0]+2*(p1[0]-current[0])/3,current[1]+2*(p1[1]-current[1])/3],[end[0]+2*(p1[0]-end[0])/3,end[1]+2*(p1[1]-end[1])/3],end));}
-    else if(command.code==="A"){points.push(end);arcCount++;}
-    else if(command.code==="Z"){if(points.length&&points.at(-1)!==start)points.push(start);finish(true);}
-    current=end;
+  for (const command of commands) {
+    const end: [number, number] = [command.x ?? current[0], command.y ?? current[1]];
+    const code = command.code;
+    if (!points.length && code !== "M" && code !== "Z") { start = current; points.push(current); }
+    if (code === "M") { finish(); points = [end]; start = end; }
+    else if (code === "L" || code === "H" || code === "V") points.push(end);
+    else if (code === "C" || code === "S") {
+      const first: [number, number] = code === "S" ? reflect(current, cubicControl) : [command.x1 ?? current[0], command.y1 ?? current[1]];
+      cubicControl = [command.x2 ?? end[0], command.y2 ?? end[1]];
+      points.push(...cubic(current, first, cubicControl, end));
+    } else if (code === "Q" || code === "T") {
+      const p1: [number, number] = code === "T" ? reflect(current, quadraticControl) : [command.x1 ?? current[0], command.y1 ?? current[1]];
+      quadraticControl = p1;
+      points.push(...cubic(current,[current[0]+2*(p1[0]-current[0])/3,current[1]+2*(p1[1]-current[1])/3],[end[0]+2*(p1[0]-end[0])/3,end[1]+2*(p1[1]-end[1])/3],end));
+    } else if (code === "A") points.push(...ellipticalArc(current, end, command));
+    else if (code === "Z") { if (points.length && points.at(-1) !== start) points.push(start); finish(true); }
+    if (code !== "C" && code !== "S") cubicControl = undefined;
+    if (code !== "Q" && code !== "T") quadraticControl = undefined;
+    current = end;
   }
-  finish(); if(arcCount)diagnostics.push({severity:"warning",code:"SVG_ARC_APPROXIMATED",message:"SVG arcs were approximated by straight segments.",count:arcCount}); return paths;
+  finish();
+  return paths;
 }
 
-export function importSvg(bytes: Uint8Array, sourceName: string, compressed: boolean): ImportedDocument {
+export function importSvg(bytes: Uint8Array, sourceName: string, compressed: boolean, coordinates: "workspace" | "svg" = "workspace"): ImportedDocument {
   const raw = compressed ? gunzipSync(bytes) : Buffer.from(bytes);
   if (raw.byteLength > XML_LIMIT) throw new Error("SVG exceeds the 16 MiB import limit.");
   const text=raw.toString("utf8"); const diagnostics:ImportDiagnostic[]=[]; const root=parseXml(text); const svg=record(root.svg);
@@ -92,7 +144,9 @@ export function importSvg(bytes: Uint8Array, sourceName: string, compressed: boo
   if(/(?:href|xlink:href)\s*=\s*["'](?:https?:|file:|\/\/)/i.test(text))diagnostics.push({severity:"warning",code:"SVG_EXTERNAL_REMOVED",message:"External references were removed."});
   const viewBox=String(svg.viewBox??"").trim().split(/[\s,]+/).map(Number); const vb:[number,number,number,number]=viewBox.length===4&&viewBox.every(Number.isFinite)?[viewBox[0]!,viewBox[1]!,viewBox[2]!,viewBox[3]!]:[0,0,unitToMm(svg.width)/(25.4/96),unitToMm(svg.height)/(25.4/96)];
   if(vb[2]===0||vb[3]===0)throw new Error("SVG dimensions are missing or zero.");
-  const widthMm=unitToMm(svg.width)||vb[2]*25.4/96; const heightMm=unitToMm(svg.height)||vb[3]*25.4/96; const rootScale:Transform=[widthMm/vb[2],0,0,heightMm/vb[3],-vb[0]*widthMm/vb[2],-vb[1]*heightMm/vb[3]];
+  const widthMm=unitToMm(svg.width)||vb[2]*25.4/96; const heightMm=unitToMm(svg.height)||vb[3]*25.4/96;
+  const svgScale: Transform = [widthMm/vb[2],0,0,heightMm/vb[3],-vb[0]*widthMm/vb[2],-vb[1]*heightMm/vb[3]];
+  const rootScale = coordinates === "workspace" ? multiply([1, 0, 0, -1, 0, heightMm], svgScale) : svgScale;
   const layers:ProjectDocument["layers"]=[]; const objects:ProjectObject[]=[]; let objectIndex=0; let invalidDimensions=0; const known=new Set(["g","path","polyline","polygon","line","rect","circle","ellipse","svg","defs","title","desc","style","metadata","script"]); const attributes=new Set(["id","transform","d","points","x","y","x1","y1","x2","y2","cx","cy","r","rx","ry","width","height","viewBox","fill","fill-rule","stroke","stroke-opacity","stroke-width","stroke-linecap","stroke-linejoin","font-family","font-size","font-weight","font-style","vector-effect","xmlns","xmlns:xlink","version","baseProfile","inkscape:label","href","xlink:href"]); const unknown=new Map<string,number>();
   const ensureLayer=(name:string)=>{const base=`import-${slug(name,"layer")}`;let id=base,n=1;while(layers.some(layer=>layer.id===id))id=`${base}-${++n}`;layers.push({id,name,visible:true,locked:false});return id;};
   const defaultLayer=ensureLayer("SVG import");

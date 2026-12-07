@@ -119,11 +119,16 @@ function rasterPowerValues(values: ReadonlyArray<number>, operationPower: number
   return values.map((value) => Math.max(0, Math.min(maxPower, Math.round(value / 100 * operationPower / 100 * maxPower))));
 }
 
-export function buildLineCam(input:ProjectDocument,controller:CamControllerProfile, rasterSources?: RasterCamSources):CamResult{
+export function buildLineCam(input:ProjectDocument,controller:CamControllerProfile, rasterSources?: RasterCamSources, maxCommands = Infinity):CamResult{
   const project=parseProject(input);
   if(!Number.isFinite(controller.maxPower)||controller.maxPower<=0)throw new CamPreflightError("Controller $30 must be a positive finite value.");
   if(!controller.laserMode)throw new CamPreflightError("Controller preflight requires $32=1 laser mode.");
   const objects=new Map(project.objects.map(object=>[object.id,object]));const paths:CamPath[]=[];const geometryPoints:Array<[number,number]>=[];let maxPowerPercent=0;
+  let commandBudget = maxCommands - 8;
+  const reserveCommands = (count: number) => {
+    commandBudget -= count;
+    if (commandBudget < 0) throw new CamPreflightError("The job exceeds the CAM output limit. Reduce passes or split the job.");
+  };
   for(const operation of project.operations){
     if(!operation.enabled)continue;
     if(operation.kind==="image") {
@@ -135,6 +140,7 @@ export function buildLineCam(input:ProjectDocument,controller:CamControllerProfi
         const image = rasterSource(rasterSources, id);
         if (!image) throw new CamPreflightError(`Raster source for image object ${id} is unavailable; CAM is blocked.`);
         const plan = prepareRaster(image, { dpi: object.dpi ?? 300, intervalMm, mode });
+        reserveCommands(operation.passes * plan.rows.reduce((total, row) => total + row.length * 2 + 3, 0));
         for (let pass = 1; pass <= operation.passes; pass++) for (let row = 0; row < plan.rows.length; row++) {
           const source = plan.rows[row]!;
           const points = source.map(({ xMm, yMm }) => point(object, [xMm, yMm]));
@@ -155,12 +161,14 @@ export function buildLineCam(input:ProjectDocument,controller:CamControllerProfi
     const powerValue=Math.round(operation.powerPercent/100*controller.maxPower);maxPowerPercent=Math.max(maxPowerPercent,operation.powerPercent);
     geometryPoints.push(...candidates.flatMap(({path})=>path.points));
     if(operation.kind==="line"){
+      reserveCommands(operation.passes * candidates.reduce((total, {path}) => total + path.points.length + (path.closed ? 4 : 3), 0));
       const last=paths.at(-1);const start:[number,number]=last?(last.closed?last.points[0]!:last.points.at(-1)!):[0,0];
       const planned=planLineCandidates(candidates,start);
       for(let pass=1;pass<=operation.passes;pass++)for(const {object,path} of planned)paths.push({operationId:operation.id,objectId:object.id,pass,feedMmPerMin:operation.speedMmPerMin,powerValue,points:path.points,closed:path.closed});
       continue;
     }
     const rows=scanlineFill(candidates.map(({path})=>path),operation.lineSpacingMm??Number.NaN);
+    reserveCommands(operation.passes * rows.length * 5);
     for(let pass=1;pass<=operation.passes;pass++)for(let row=0;row<rows.length;row++)paths.push({operationId:operation.id,objectId:`${operation.id}-scanline-${row+1}`,pass,feedMmPerMin:operation.speedMmPerMin,powerValue,points:rows[row]!,closed:false});
   }
   if(!paths.length)throw new CamPreflightError("No enabled CAM geometry exists for export.");
