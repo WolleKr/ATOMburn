@@ -7,6 +7,7 @@ export interface TcpProfile { host: string; port: number; connectTimeoutMs?: num
 export class LaserCamTcpTransport implements ByteTransport {
   state: TransportState = "disconnected";
   private socket?: Socket;
+  private closing?: Promise<void>;
   private readonly dataListeners = new Set<(data: Uint8Array) => void>();
   private readonly disconnectListeners = new Set<(reason: string) => void>();
 
@@ -27,41 +28,54 @@ export class LaserCamTcpTransport implements ByteTransport {
       catch { socket.destroy(new Error("TCP received invalid controller data.")); }
     });
     socket.on("timeout", () => socket.destroy(new Error("TCP idle timeout.")));
-    socket.on("close", () => this.finishDisconnect("TCP bridge disconnected."));
-    socket.on("error", (error) => this.finishDisconnect(`TCP bridge error: ${error.message}`));
+    let disconnectReason = "TCP bridge disconnected.";
+    socket.on("error", error => { disconnectReason = `TCP bridge error: ${error.message}`; });
+    socket.on("close", () => this.finishDisconnect(socket, disconnectReason));
 
     try {
       await new Promise<void>((resolve, reject) => {
-        const timeout = setTimeout(() => reject(new Error("TCP connection timed out.")), this.profile.connectTimeoutMs ?? 3_000);
-        socket.once("error", reject);
-        socket.connect(this.profile.port, this.profile.host, () => { clearTimeout(timeout); socket.removeListener("error", reject); resolve(); });
+        const cleanup = () => {
+          clearTimeout(timeout);
+          socket.off("error", onError);
+          socket.off("close", onClose);
+        };
+        const onError = (error: Error) => { cleanup(); reject(error); };
+        const onClose = () => onError(new Error(disconnectReason));
+        const timeout = setTimeout(() => onError(new Error("TCP connection timed out.")), this.profile.connectTimeoutMs ?? 3_000);
+        socket.once("error", onError);
+        socket.once("close", onClose);
+        socket.connect(this.profile.port, this.profile.host, () => { cleanup(); resolve(); });
       });
+      if (this.socket !== socket || socket.destroyed) throw new Error(disconnectReason);
       this.state = "connected";
     } catch (error) {
-      socket.destroy();
-      this.state = "disconnected";
+      await this.disconnect();
       throw error;
     }
   }
 
-  async disconnect(): Promise<void> {
+  disconnect(): Promise<void> {
+    if (this.closing) return this.closing;
     const socket = this.socket;
-    if (!socket) { this.state = "disconnected"; return; }
-    this.socket = undefined;
-    await new Promise<void>((resolve) => { socket.once("close", resolve); socket.end(); setTimeout(() => { socket.destroy(); resolve(); }, 250); });
-    this.state = "disconnected";
+    if (!socket) return Promise.resolve();
+    this.closing = new Promise<void>(resolve => {
+      const deadline = setTimeout(() => socket.destroy(), 250);
+      socket.once("close", () => { clearTimeout(deadline); resolve(); });
+      socket.end();
+    }).finally(() => { this.closing = undefined; });
+    return this.closing;
   }
 
   async write(data: Uint8Array): Promise<void> {
-    if (this.state !== "connected" || !this.socket) throw new Error("TCP bridge is not connected.");
+    if (this.state !== "connected" || !this.socket || this.closing) throw new Error("TCP bridge is not connected.");
     await new Promise<void>((resolve, reject) => this.socket!.write(data, (error) => error ? reject(error) : resolve()));
   }
 
   onData(listener: (data: Uint8Array) => void): () => void { this.dataListeners.add(listener); return () => this.dataListeners.delete(listener); }
   onDisconnect(listener: (reason: string) => void): () => void { this.disconnectListeners.add(listener); return () => this.disconnectListeners.delete(listener); }
 
-  private finishDisconnect(reason: string): void {
-    if (this.state === "disconnected") return;
+  private finishDisconnect(socket: Socket, reason: string): void {
+    if (this.socket !== socket) return;
     this.socket = undefined;
     this.state = "disconnected";
     this.disconnectListeners.forEach((listener) => listener(reason));

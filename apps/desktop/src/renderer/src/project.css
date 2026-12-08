@@ -298,6 +298,29 @@
 .laser-start-requirements { display:grid; gap:5px; padding:8px 10px; border-left:2px solid #537583; background:#15212a; }
 .laser-start-requirements > div { display:grid; gap:5px; }
 .laser-workspace .laser-start-requirements p { color:#c0d0d8; font-size:12px; }
+.laser-workspace { --laser-fault-surface:#2c1c24; --laser-fault-border:#8e4a56; --laser-fault-text:#f6bac3; }
+.laser-workspace--fault > header small { color:var(--laser-fault-text); font-size:11px; font-weight:600; }
+.laser-workspace--fault > header .connection-dot { flex-shrink:0; background:var(--danger); box-shadow:0 0 0 3px #f06a6826; }
+.laser-workspace--fault :is(.laser-start-button, .laser-frame-button):disabled {
+  border-color:var(--laser-fault-border);
+  border-radius:6px;
+  background:var(--laser-fault-surface);
+  color:var(--laser-fault-text);
+  opacity:1;
+}
+.laser-workspace .laser-error-message {
+  display:grid;
+  gap:4px;
+  padding:7px 10px;
+  border:1px solid #6c3a45;
+  border-left:3px solid var(--danger);
+  border-radius:6px;
+  background:var(--laser-fault-surface);
+  color:var(--laser-fault-text);
+  font-size:12px;
+  overflow-wrap:anywhere;
+}
+.laser-workspace .laser-error-message p { color:inherit; font-size:inherit; }
 .sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
 .layer-table { display:grid; gap:12px; min-width:0; color:var(--text-muted); }
 .layer-table__heading { display:flex; align-items:end; justify-content:space-between; gap:12px; padding-bottom:10px; border-bottom:1px solid var(--line); }
@@ -384,5 +407,7 @@
 .inspector__laser-dock .laser-workspace { gap:8px; }
 .inspector__laser-dock .laser-job-controls { grid-template-columns:repeat(4,minmax(0,1fr)); }
 .inspector__laser-dock .laser-job-controls button { min-height:40px; }
+.laser-return-home { display:flex; align-items:center; gap:8px; }
+.laser-return-home input { margin:0; accent-color:var(--cyan); }
 .inspector__laser-dock .laser-frame-controls { grid-template-columns:1fr; }
 .inspector__laser-dock .laser-start-requirements { padding:5px 8px; }

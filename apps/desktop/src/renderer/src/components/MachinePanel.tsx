@@ -41,12 +41,7 @@ export function MachinePanel({ machine, waitForStartup, onSnapshot, onClose, t }
         await bridge.disconnectMachine();
         onSnapshot(await bridge.getMachineSnapshot());
       } else {
-        const starting = await waitForStartup()?.catch(() => undefined);
-        if (connection === "tcp" && starting?.connected) {
-          onSnapshot(starting);
-          onClose();
-          return;
-        }
+        await waitForStartup()?.catch(() => undefined);
         const target: DiagnosticTarget = connection === "tcp"
           ? { kind: "tcp", host: profile.host, port: profile.tcpPort }
           : { kind: "serial", path: serialPath };
@@ -81,7 +76,7 @@ export function MachinePanel({ machine, waitForStartup, onSnapshot, onClose, t }
       {connectionError && <p role="alert">{connectionError}</p>}
       <div className="dialog-actions">
         <button type="button" disabled={busy || active || !profile || (!machine.connected && (connection === "serial" && !serialPath))} onClick={() => void changeConnection()}>
-          {machine.connected ? t.disconnectLaser : t.connectLaser}
+          {machine.connected ? t.disconnectLaser : machine.fault ? t.reconnectLaser : t.connectLaser}
         </button>
       </div>
     </section>

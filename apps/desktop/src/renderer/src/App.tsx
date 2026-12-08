@@ -96,6 +96,7 @@ export function App({ initialSplash }: { initialSplash?: "show" | "skip" }) {
   const [laserFeedback, setLaserFeedback] = useState<{ text: string; error?: boolean }>();
   const [language, setLanguage] = useState<Language>(() => getInitialLanguage());
   const [softwareHome, setSoftwareHome] = useState(loadSoftwareHome);
+  const [returnHomeAfterJob, setReturnHomeAfterJob] = useState(() => localStorage.getItem("atomburn-return-home-after-job") !== "false");
   const t = getTranslations(language);
   const project = editor.present.project;
   const [savedProject, setSavedProject] = useState(project);
@@ -208,6 +209,9 @@ export function App({ initialSplash }: { initialSplash?: "show" | "skip" }) {
   }, []);
   useSerializedPoll(pollMachine, 400);
   useEffect(()=>{localStorage.setItem("atomburn-software-home",JSON.stringify(softwareHome));},[softwareHome]);
+  useEffect(() => {
+    localStorage.setItem("atomburn-return-home-after-job", String(returnHomeAfterJob));
+  }, [returnHomeAfterJob]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -330,8 +334,8 @@ export function App({ initialSplash }: { initialSplash?: "show" | "skip" }) {
     setLaserAction(action);
     setLaserFeedback(undefined);
     try {
-      const home = action === "start" ? { x: softwareHome.xMm, y: softwareHome.yMm } : undefined;
-      const snapshot = await getBridge().executeProject(action, project, home);
+      const home = returnHomeAfterJob ? { x: softwareHome.xMm, y: softwareHome.yMm } : null;
+      const snapshot = await getBridge().executeProject(action, project, action === "start" ? home : undefined);
       setMachine(snapshot);
       setLaserFeedback({ text: action === "frame" ? t.frameComplete : t.jobComplete });
     } catch (error) {
@@ -396,13 +400,16 @@ export function App({ initialSplash }: { initialSplash?: "show" | "skip" }) {
         </WorkspaceMenuBar>
         <button className="about-button" type="button" onClick={() => setAboutOpen(true)}><Icon name="about"/>{t.about}</button>
       </header>
-      <div className="workspace workspace--fixed-inspector"><ToolRail activeTool={activeTool} onTool={handleTool} onHome={()=>void handleMachineAction({type:"home"})}/><CanvasStage key={`${canvasView}-${activeTool}`} editor={editor} activeTool={activeTool} machineHome={{connected:machine.connected,xMm:softwareHome.xMm,yMm:softwareHome.yMm}} onAction={handleProjectAction} onCommand={dispatchEditor} onFileDrop={handleFileDrop} t={t}/><div className="inspector-stack"><Inspector sectionRequest={sectionRequest} editor={editor} onRename={handleRename} onCommand={dispatchEditor} machine={machine} machineHome={softwareHome} onSetMachineHome={setSoftwareHome} onOpenMachine={()=>setMachineOpen(true)} onMachineAction={action=>void handleMachineAction(action)} onOpenPreview={() => setCamOpen(true)} onProjectAction={action => void handleProjectLaserAction(action)} laserAction={laserAction} laserFeedback={laserFeedback} t={t}/></div></div>
+      <div className="workspace workspace--fixed-inspector"><ToolRail activeTool={activeTool} onTool={handleTool} onHome={()=>void handleMachineAction({type:"home"})}/><CanvasStage key={`${canvasView}-${activeTool}`} editor={editor} activeTool={activeTool} machineHome={{connected:machine.connected,xMm:softwareHome.xMm,yMm:softwareHome.yMm}} onAction={handleProjectAction} onCommand={dispatchEditor} onFileDrop={handleFileDrop} t={t}/><div className="inspector-stack"><Inspector sectionRequest={sectionRequest} editor={editor} onRename={handleRename} onCommand={dispatchEditor} machine={machine} machineHome={softwareHome} onSetMachineHome={setSoftwareHome} onOpenMachine={()=>setMachineOpen(true)} onMachineAction={action=>void handleMachineAction(action)} onOpenPreview={() => setCamOpen(true)} onProjectAction={action => void handleProjectLaserAction(action)} laserAction={laserAction} laserFeedback={laserFeedback} returnHomeAfterJob={returnHomeAfterJob} onReturnHomeAfterJobChange={setReturnHomeAfterJob} t={t}/></div></div>
       <footer className="status-bar"><span role="status">{draftError ? t.workspaceBackupFailed : status ?? (restoredDraft ? t.workspaceRecovered : t.newProjectNotSaved)}</span><span className="status-bar__version">ATOMburn {appInfo.version}</span></footer>
       {aboutOpen ? <AboutDialog info={appInfo} onClose={() => setAboutOpen(false)}/> : null}
       {errorReport ? <ErrorDialog report={errorReport} info={appInfo} onClose={() => setErrorReport(undefined)}/> : null}
       {optionalDialogOpen ? <AppErrorBoundary onError={handleDialogError}><Suspense fallback={<div role="status">Loading optional feature…</div>}>
         {connectivityOpen ? <ConnectivityPanel onClose={() => setConnectivityOpen(false)}/> : null}
-        {machineOpen ? <MachinePanel machine={machine} waitForStartup={() => startupConnection.current} onSnapshot={setMachine} onClose={() => setMachineOpen(false)} t={t}/> : null}
+        {machineOpen ? <MachinePanel machine={machine} waitForStartup={() => startupConnection.current} onSnapshot={snapshot => {
+          setMachine(snapshot);
+          if (snapshot.connected) setLaserFeedback(undefined);
+        }} onClose={() => setMachineOpen(false)} t={t}/> : null}
         {importReport ? <ImportReportDialog imported={importReport} onClose={() => setImportReport(null)}/> : null}
         {camOpen&&project?<CamPreviewDialog project={{ ...project, operations: laserOperations(project) }} onClose={()=>setCamOpen(false)} onStatus={setStatus}/>:null}
         {cameraCalibrationOpen ? <CameraCalibrationPanel onClose={() => setCameraCalibrationOpen(false)} /> : null}

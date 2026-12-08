@@ -124,6 +124,23 @@ describe("project laser workflow", () => {
     expect(commands(transport).some(line => /^(\$J=|G[01] |M4 )/.test(line))).toBe(false);
   });
 
+  it("uses the current return-home choice for every job on the same connection", async () => {
+    const project = await poweredProject();
+    const { transport, controller } = await connectedMachine();
+    const home = { x: 17, y: 24 };
+    const homeCommand = "$J=G90 G21 X17 Y24 F1000";
+
+    for (const target of [home, home, null, home]) {
+      const start = transport.writes.length;
+      const result = await controller.executeProject("start", project, target);
+      const sent = commands(transport).slice(start);
+
+      expect(result.job?.state).toBe("completed");
+      expect(sent.slice(-4)).toEqual(target ? ["S0", "?", homeCommand, "?"] : ["S0", "M5", "S0", "?"]);
+      expect(sent.filter(line => line.startsWith("$J="))).toEqual(target ? [homeCommand] : []);
+    }
+  });
+
   it("reports a rejected home movement separately from the finished laser work", async () => {
     const { transport, controller } = await connectedMachine();
     const write = transport.write.bind(transport);
@@ -205,7 +222,52 @@ describe("project laser workflow", () => {
     transport.emitLine("Grbl 1.1h ['$' for help]");
     await failed;
     expect(controller.snapshot().job?.state).toBe("failed");
+    expect(transport.state).toBe("disconnected");
     expect(commands(transport)).not.toContain("M4 S230");
+  });
+
+  it("stops a job on invalid bytes, awaits transport shutdown, and starts only a manually requested new job", async () => {
+    const project = await poweredProject();
+    const { controller, transport } = await connectedMachine({ responseDelayMs: 200, responseDelayLine: 3 });
+    const disconnect = transport.disconnect.bind(transport);
+    let finishClose!: () => void;
+    const closing = new Promise<void>(resolve => { finishClose = resolve; });
+    const close = vi.spyOn(transport, "disconnect").mockImplementation(async () => {
+      await closing;
+      await disconnect();
+    });
+
+    const failed = expect(controller.executeProject("start", project)).rejects.toThrow("Invalid non-UTF-8");
+    await vi.waitFor(() => expect(commands(transport)).toContain("M5"));
+    transport.emitBytes(Uint8Array.of(0x80));
+    const teardown = controller.disconnect();
+    expect(controller.disconnect()).toBe(teardown);
+    expect(close).toHaveBeenCalledTimes(1);
+    await failed;
+    expect(controller.snapshot()).toMatchObject({ connected: false, state: "Unknown", job: { state: "failed" } });
+    expect(controller.snapshot().position).toBeUndefined();
+    expect(commands(transport)).not.toContain("M4 S230");
+
+    finishClose();
+    await teardown;
+    expect(transport.listenerCounts).toEqual({ data: 0, disconnect: 0 });
+    const recovered = await connectedMachine(undefined, true);
+    expect(commands(recovered.transport)).toEqual(["?"]);
+    expect(recovered.controller.snapshot()).toMatchObject({ connected: true, state: "Idle", homed: false });
+    expect(recovered.controller.snapshot().job).toBeUndefined();
+    expect((await recovered.controller.executeProject("start", project)).job?.state).toBe("completed");
+  });
+
+  it("discards LaserCam startup bytes before requesting a fresh GRBL status", async () => {
+    const transport = new FakeGrblTransport();
+    const connect = transport.connect.bind(transport);
+    vi.spyOn(transport, "connect").mockImplementation(async () => {
+      await connect();
+      transport.emitBytes(Uint8Array.of(0x80, 0x3c));
+    });
+    const controller = new MachineController(transport, true);
+    await expect(controller.connect()).resolves.toMatchObject({ connected: true, state: "Idle" });
+    expect(commands(transport)).toEqual(["?"]);
   });
 
   it("soft-resets if an acknowledgement times out", async () => {

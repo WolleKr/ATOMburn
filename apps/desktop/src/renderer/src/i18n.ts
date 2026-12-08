@@ -10,8 +10,8 @@ export type TranslationKey =
   | "cameraConnecting" | "cameraLive" | "cameraSnapshots" | "cameraOffline" | "cameraPaused" | "cameraImage" | "cameraIllustration" | "cameraEnlarge"
   | "laserTools" | "materialLibrary" | "settings"
   | "laserPanel" | "laserConnection" | "connectLaser" | "disconnectLaser" | "close" | "laserOffline" | "usbFallback" | "laserSupervision" | "frameJob" | "startLaser" | "pause" | "resume" | "stop" | "homeLaser" | "assignLaserLayers" | "traceRasterFirst" | "setLaserPower" | "framingJob" | "runningJob" | "frameComplete" | "jobComplete" | "laserStopped"
-  | "laserNeedsConnection" | "laserNeedsHoming" | "laserNeedsIdle"
-  | "returningHome"
+  | "laserNeedsConnection" | "laserNeedsHoming" | "laserNeedsIdle" | "laserFault"
+  | "returningHome" | "returnHomeAfterJob" | "reconnectLaser"
   | "language" | "systemDefault" | "english" | "german" | "about"
   | "languageSystem" | "properties" | "layers" | "move" | "inspector" | "projectName" | "workArea"
   | "objects" | "selected" | "layer" | "layersCount" | "processPalette" | "mode" | "speedPower"
@@ -38,12 +38,15 @@ const translations: Record<Language, Record<TranslationKey, string>> = {
     laserNeedsConnection: "Connect the laser to frame or start a job.",
     laserNeedsHoming: "Run Home laser for this connection.",
     laserNeedsIdle: "Controller state is {state}. Framing and starting require Idle.",
+    laserFault: "Laser fault",
     laserPanel: "Laser", laserConnection: "Laser connection", connectLaser: "Connect laser", disconnectLaser: "Disconnect", close: "Close", laserOffline: "Disconnected", usbFallback: "USB (diagnostic connection)", laserSupervision: "I am at the laser, the work area is clear, the emergency stop is accessible, and other controllers are closed.", frameJob: "Frame", startLaser: "Start laser", pause: "Pause", resume: "Resume", stop: "Stop", homeLaser: "Home laser", assignLaserLayers: "Assign an operation to the visible objects in Layers.", traceRasterFirst: "Trace raster images to vectors for laser output.", setLaserPower: "Set the power for the material in Layers.", framingJob: "Framing with the laser off…", runningJob: "Laser job in progress…", frameComplete: "Frame complete.", jobComplete: "Laser job complete.", laserStopped: "Stop sent. Reconnect and home before a new job.",
     project: "Project", newProject: "New project", openProject: "Open project", save: "Save", saveAs: "Save as", import: "Import", exportSvg: "Export SVG", exportDxf: "Export DXF", exportStl: "Export STL (1 mm)",
     undo: "Undo", redo: "Redo", previewExport: "Preview & export", arrange: "Arrange", machine: "Machine", device: "Device", motion: "Motion",
     camera: "Camera", workspaceCamera: "Workspace camera", calibration: "Calibration", laserTools: "Laser tools", materialLibrary: "Material library", settings: "Settings", language: "Language",
     cameraConnecting: "Connecting to camera…", cameraLive: "Live video", cameraSnapshots: "Snapshot · updates every second", cameraOffline: "Camera offline · reconnecting automatically", cameraPaused: "Camera paused", cameraImage: "Current LaserCam image", cameraIllustration: "Laser camera illustration", cameraEnlarge: "Enlarge view",
     returningHome: "Returning to software home…",
+    returnHomeAfterJob: "Return to home after each job",
+    reconnectLaser: "Reconnect laser",
     systemDefault: "System default", english: "English", german: "German", about: "About", languageSystem: "Language follows your system by default.",
     properties: "Properties", layers: "Layers", move: "Move", inspector: "Inspector", projectName: "Project name", workArea: "Work area",
     objects: "Objects", selected: "Selected", layer: "layer", layersCount: "layers", processPalette: "Process palette", mode: "Mode", speedPower: "Speed / power",
@@ -69,12 +72,15 @@ const translations: Record<Language, Record<TranslationKey, string>> = {
     laserNeedsConnection: "Zum Rahmen oder Start zuerst den Laser verbinden.",
     laserNeedsHoming: "Für diese Verbindung fehlt die Referenzfahrt.",
     laserNeedsIdle: "Controllerzustand {state}. Rahmen und Start sind bei Idle verfügbar.",
+    laserFault: "Laserstörung",
     laserPanel: "Laser", laserConnection: "Laserverbindung", connectLaser: "Laser verbinden", disconnectLaser: "Verbindung trennen", close: "Schließen", laserOffline: "Nicht verbunden", usbFallback: "USB (Diagnoseverbindung)", laserSupervision: "Ich bin am Laser. Der Arbeitsbereich ist frei, der Not-Aus ist erreichbar und andere Steuerprogramme sind geschlossen.", frameJob: "Rahmen", startLaser: "Laser starten", pause: "Pause", resume: "Fortsetzen", stop: "Stopp", homeLaser: "Referenzfahrt", assignLaserLayers: "Unter Ebenen den sichtbaren Objekten eine Bearbeitung zuweisen.", traceRasterFirst: "Rasterbilder für die Laserausgabe zuerst nachzeichnen.", setLaserPower: "Unter Ebenen die Leistung für das Material einstellen.", framingJob: "Rahmenfahrt bei ausgeschaltetem Laser …", runningJob: "Laserauftrag läuft …", frameComplete: "Rahmenfahrt abgeschlossen.", jobComplete: "Laserauftrag abgeschlossen.", laserStopped: "Stopp gesendet. Vor einem neuen Auftrag erneut verbinden und referenzieren.",
     project: "Projekt", newProject: "Neues Projekt", openProject: "Projekt öffnen", save: "Speichern", saveAs: "Speichern unter", import: "Importieren", exportSvg: "SVG exportieren", exportDxf: "DXF exportieren", exportStl: "STL exportieren (1 mm)",
     undo: "Rückgängig", redo: "Wiederholen", previewExport: "Vorschau & Export", arrange: "Anordnen", machine: "Maschine", device: "Gerät", motion: "Bewegung",
     camera: "Kamera", workspaceCamera: "Arbeitsbereichskamera", calibration: "Kalibrierung", laserTools: "Laserwerkzeuge", materialLibrary: "Materialbibliothek", settings: "Einstellungen", language: "Sprache",
     cameraConnecting: "Kamera wird verbunden …", cameraLive: "Livebild", cameraSnapshots: "Einzelbild · jede Sekunde aktualisiert", cameraOffline: "Kamera offline · Verbindung wird erneut versucht", cameraPaused: "Kamera pausiert", cameraImage: "Aktuelles LaserCam-Bild", cameraIllustration: "Illustration einer Laserkamera", cameraEnlarge: "Ansicht vergrößern",
     returningHome: "Fährt zur Home-Position zurück …",
+    returnHomeAfterJob: "Nach jedem Laserauftrag zu Home fahren",
+    reconnectLaser: "Laser neu verbinden",
     systemDefault: "Systemstandard", english: "Englisch", german: "Deutsch", about: "Über", languageSystem: "Die Sprache folgt standardmäßig der Systemsprache.",
     properties: "Eigenschaften", layers: "Ebenen", move: "Bewegen", inspector: "Inspektor", projectName: "Projektname", workArea: "Arbeitsbereich",
     objects: "Objekte", selected: "Ausgewählt", layer: "Ebene", layersCount: "Ebenen", processPalette: "Prozesspalette", mode: "Modus", speedPower: "Geschwindigkeit / Leistung",

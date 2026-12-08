@@ -30,15 +30,21 @@ Die Rahmenfahrt beginnt mit `M5` und verwendet begrenzte absolute
 Jog-Befehle. Für den Start erzeugt der Hauptprozess den G-Code aus dem
 Projekt, prüft Rahmen, Koordinaten und Controllergrenzen und sendet Zeilen
 einzeln mit GRBL-Bestätigung. Nach erfolgreicher Laserarbeit wartet ATOMburn
-auf `Idle` und fährt mit ausgeschaltetem Laser zur unter **Bewegen**
-gespeicherten Software-Home-Position. Standard ist X1/Y1 mm. Die App meldet
-den Abschluss, wenn der Controller nach der Rückfahrt wieder `Idle` meldet.
+auf `Idle`. Ist **Nach jedem Laserauftrag zu Home fahren** im Laserbereich
+aktiviert, fährt ATOMburn anschließend mit ausgeschaltetem Laser zur unter
+**Bewegen** gespeicherten Software-Home-Position. Standard ist X1/Y1 mm.
+Die App meldet den Abschluss, sobald der Controller auch nach einer
+eventuellen Rückfahrt wieder `Idle` meldet.
 
 **Pause** hält den Auftrag an. **Fortsetzen** führt ihn in derselben
 Verbindung weiter. **Stopp** sendet Hold und Soft-Reset. Vor einem neuen
 Auftrag die Verbindung erneut herstellen und die Referenzfahrt ausführen.
-Bei Verlust der Verbindung kann der Controller bereits empfangene Bewegungen
-noch ausführen.
+Nach einem unerwarteten Reset oder ungültigen GRBL-Daten schließt ATOMburn
+die alte Verbindung. Über **Laser neu verbinden** lässt sich bei geöffnetem
+Projekt eine neue Verbindung aufbauen. ATOMburn wartet auf eine aktuelle
+GRBL-Statusantwort. Einen unterbrochenen Auftrag startest du erneut manuell.
+Bei Verlust der Verbindung kann der Controller bereits empfangene
+Bewegungen noch ausführen.
 
 ## Kamera
 

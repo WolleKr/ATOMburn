@@ -59,7 +59,7 @@ export interface AtomBurnBridge {
   traceImage: (request: ImageTraceRequest) => Promise<ImageTraceResult>;
   openMaterialLibrary: () => Promise<MaterialLibraryActionResult>;
   saveMaterialLibrary: (library: MaterialLibrary, saveAs: boolean) => Promise<MaterialLibraryActionResult>;
-  executeProject: (action: ProjectLaserAction, project: ProjectDocument, softwareHome?: Position2D) => Promise<MachineSnapshot>;
+  executeProject: (action: ProjectLaserAction, project: ProjectDocument, softwareHome?: Position2D | null) => Promise<MachineSnapshot>;
   exportGcode: (code: string, suggestedName: string) => Promise<ExportActionResult>;
   listSerialPorts: () => Promise<SerialPortSummary[]>;
   runReadOnlyDiagnostics: (target: DiagnosticTarget, acknowledgement: SafetyAcknowledgement) => Promise<DiagnosticResult>;

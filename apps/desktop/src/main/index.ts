@@ -97,6 +97,11 @@ function synchronizeRecoveryIfIdle(snapshot: { connected: boolean; state: string
 }
 function recordMachineFailure(error: unknown): void {
   const detail = error instanceof Error ? error.message : "Machine operation failed.";
+  const snapshot = machineController?.snapshot();
+  if (snapshot && !snapshot.connected) {
+    interruptMachineSession("connection-loss", snapshot.fault ?? detail);
+    return;
+  }
   if (/alarm/i.test(detail)) recordRecoveryFault("alarm", detail);
   else if (/timed out|timeout/i.test(detail)) interruptMachineSession("timeout", detail);
   else if (/disconnect|connection|cable|reset|non-utf/i.test(detail)) interruptMachineSession("connection-loss", detail);
@@ -516,9 +521,9 @@ ipcMain.handle("machine:connect", async (event, target: DiagnosticTarget) => {
   if (disconnectPromise) await disconnectPromise;
   const requestedConnectionId=target.kind==="tcp"?`tcp:${target.host}:${target.port}`:`serial:${target.path}`;
   if(machineController){if(requestedConnectionId===machineConnectionId&&machineController.snapshot().connected)return machineController.snapshot();if(machineController.snapshot().connected)throw new Error("Eine andere Maschinenverbindung ist aktiv.");await disconnectMachineSession();}
-  const release = connectionCoordinator.acquire(target.kind);
   const transport = target.kind === "tcp" ? new LaserCamTcpTransport({ host: String(target.host ?? ""), port: Number(target.port), connectTimeoutMs: 3_000 }) : new DirectSerialTransport(serialAdapter, String(target.path ?? ""));
   const controller = new MachineController(transport, target.kind === "tcp");
+  const release = connectionCoordinator.acquire(target.kind);
   log("info", "machine.connect", "Connecting machine session.", { transport: target.kind });
   try { const snapshot = await controller.connect(); machineController = controller;machineConnectionId=requestedConnectionId; releaseMachineConnection = release;disconnectedMachineFault=undefined;synchronizeRecoveryIfIdle(snapshot); log("info", "machine.connect", "Machine session connected.", { transport: target.kind, state: snapshot.state, homed: snapshot.homed }); return snapshot; }
   catch (error) {
@@ -568,7 +573,7 @@ ipcMain.handle("machine:disconnect", async (event) => {
   disconnectedMachineFault = undefined;
   await disconnectMachineSession();
 });
-ipcMain.handle("job:execute-project", async (event, action: unknown, project: unknown, softwareHome?: Position2D) => {
+ipcMain.handle("job:execute-project", async (event, action: unknown, project: unknown, softwareHome?: Position2D | null) => {
   assertTrustedSender(event.sender.id);
   if (action !== "frame" && action !== "start") throw new Error("Invalid laser job action.");
   const controller = machineController;
@@ -578,7 +583,7 @@ ipcMain.handle("job:execute-project", async (event, action: unknown, project: un
     if (!controller) throw new Error("Zuerst den Laser verbinden.");
     recoveryPolicy.requireFreshIdle();
     const snapshot = await controller.executeProject(action, project, softwareHome);
-    if (action === "start") log("info", "job.project", "Laser job and return to software home completed.", { position: snapshot.position });
+    if (action === "start") log("info", "job.project", "Laser job completed.", { position: snapshot.position, returnedHome: softwareHome !== null });
     return snapshot;
   } catch (error) {
     log("warn", "job.project", "Project action failed.", { action, detail: error instanceof Error ? error.message : "Unknown error" });

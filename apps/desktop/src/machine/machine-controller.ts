@@ -33,6 +33,8 @@ export class MachineController {
   private pausing = false;
   private operationActive = false;
   private synchronizing = false;
+  private settlingBridge = false;
+  private disconnecting?: Promise<void>;
   private job?: MachineSnapshot["job"];
   private readonly jobWaiters = new Set<() => void>();
   private offData?: () => void;
@@ -41,26 +43,38 @@ export class MachineController {
   constructor(private readonly transport: ByteTransport, private readonly statusLineEnding: boolean, private readonly bounds: WorkspaceBounds = { width: 400, height: 400, minX: SOFTWARE_HOME_MIN_MM, minY: SOFTWARE_HOME_MIN_MM }) {}
 
   async connect(): Promise<MachineSnapshot> {
-    if (this.connected) throw new Error("Machine session is already connected.");
-    this.decoder=new LineDecoder();this.fault=undefined;this.homed=false;
+    await this.disconnecting;
+    if (this.connected || this.synchronizing) throw new Error("Machine session is already active.");
+    this.decoder = new LineDecoder();
+    this.fault = undefined;
+    this.homed = false;
+    this.position = undefined;
+    this.state = "Unknown";
+    this.messages.length = 0;
+    this.job = undefined;
+    this.synchronizing = true;
+    this.settlingBridge = this.statusLineEnding;
     this.offData = this.transport.onData((chunk) => this.receive(chunk));
     this.offDisconnect = this.transport.onDisconnect((reason) => {
       const moving = this.projectAction || new Set<GrblState>(["Run", "Jog", "Hold", "Home"]).has(this.state);
       this.connected = false;
       this.homed = false;
       this.state = "Unknown";
+      this.position = undefined;
       this.fault ??= moving ? `${reason} Der Controller kann bereits empfangene Bewegungen fortsetzen. Maschine vor einem Neustart prüfen.` : reason;
       this.wake();
       this.wakeJobWaiters();
     });
-    this.synchronizing = true;
     try {
       await this.transport.connect();
+      if (this.fault) throw new Error(this.fault);
       this.connected = true;
       if (this.statusLineEnding) {
         // Let the LaserCam bridge settle before asking its USB controller for status.
         await new Promise(resolve => setTimeout(resolve, 250));
         if (!this.connected) throw new Error(this.fault ?? "Die Verbindung zur LaserCam wurde unterbrochen.");
+        this.settlingBridge = false;
+        this.decoder = new LineDecoder();
         await this.queryStatus(5_000, "LaserCam über TCP erreicht, aber keine GRBL-Statusantwort. USB-Verbindung zum Laser und Stromversorgung prüfen.");
       } else {
         await this.queryStatus();
@@ -70,14 +84,32 @@ export class MachineController {
     } catch (error) {
       await this.disconnect().catch(() => undefined);
       throw error;
-    } finally { this.synchronizing = false; }
+    } finally {
+      this.settlingBridge = false;
+      this.synchronizing = false;
+    }
   }
 
-  async disconnect(): Promise<void> { if (this.projectAction && this.connected) await this.stopProjectMotion().catch(() => undefined); this.offData?.(); this.offDisconnect?.(); await this.transport.disconnect(); this.connected = false; this.state = "Unknown";this.homed=false; }
+  disconnect(): Promise<void> {
+    return this.disconnecting ??= this.closeConnection().finally(() => { this.disconnecting = undefined; });
+  }
+
+  private async closeConnection(): Promise<void> {
+    if (this.projectAction && this.connected) await this.stopProjectMotion().catch(() => undefined);
+    this.offData?.();
+    this.offDisconnect?.();
+    this.connected = false;
+    this.state = "Unknown";
+    this.homed = false;
+    this.position = undefined;
+    this.wake();
+    this.wakeJobWaiters();
+    await this.transport.disconnect();
+  }
 
   snapshot(): MachineSnapshot { return { connected: this.connected, state: this.state, homed:this.homed, projectAction:this.projectAction, pausing:this.pausing, position: this.position && { ...this.position }, fault: this.fault, transcript: this.transcript.slice(-300), job:this.job&&{...this.job} }; }
 
-  async executeProject(action: ProjectLaserAction, input: unknown, softwareHome?: Position2D): Promise<MachineSnapshot> {
+  async executeProject(action: ProjectLaserAction, input: unknown, softwareHome?: Position2D | null): Promise<MachineSnapshot> {
     if (!this.connected || this.state !== "Idle" || this.operationActive) {
       throw new Error("Rahmen und Start benötigen eine freie Verbindung im Zustand Idle.");
     }
@@ -132,13 +164,15 @@ export class MachineController {
         }
         for (const { x, y } of parsed.motions) assertPosition({ x, y }, bounds);
         const homeBounds = { ...bounds, minX: this.bounds.minX ?? 0, minY: this.bounds.minY ?? 0 };
-        const home = softwareHome ?? { x: homeBounds.minX, y: homeBounds.minY };
         const homeFeed = Math.min(1_000, profile.maxFeed);
-        let homeMove: string;
-        try {
-          homeMove = buildMoveTo(home, homeFeed, homeBounds);
-        } catch (error) {
-          throw new Error(`Software-Home prüfen: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+        let homeMove: string | undefined;
+        if (softwareHome !== null) {
+          const home = softwareHome ?? { x: homeBounds.minX, y: homeBounds.minY };
+          try {
+            homeMove = buildMoveTo(home, homeFeed, homeBounds);
+          } catch (error) {
+            throw new Error(`Software-Home prüfen: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+          }
         }
         const lines = code.trim().split(/\r?\n/);
         this.job = { state: "running", confirmedLines: 0, totalLines: lines.length };
@@ -154,13 +188,14 @@ export class MachineController {
         await this.waitForProjectIdle(Math.max(210_000, (cam.estimatedSeconds + 30) * 1000));
         if (this.job.state !== "running") await this.waitUntilJobRunnable();
         this.requireProjectConnection();
-        // The job's M5/S0 footer has been acknowledged and GRBL has finished cutting.
-        this.job.returningHome = true;
-        this.projectLine = this.sendLine(homeMove);
-        try { await this.projectLine; }
-        finally { this.projectLine = undefined; }
-        const homeTravelMs = Math.hypot(homeBounds.width, homeBounds.height) / homeFeed * 60_000;
-        await this.waitForProjectIdle(Math.max(90_000, homeTravelMs + 10_000));
+        if (homeMove !== undefined) {
+          this.job.returningHome = true;
+          this.projectLine = this.sendLine(homeMove);
+          try { await this.projectLine; }
+          finally { this.projectLine = undefined; }
+          const homeTravelMs = Math.hypot(homeBounds.width, homeBounds.height) / homeFeed * 60_000;
+          await this.waitForProjectIdle(Math.max(90_000, homeTravelMs + 10_000));
+        }
         this.job.state = "completed";
       }
     } catch (error) {
@@ -308,45 +343,57 @@ export class MachineController {
   }
 
   private receive(chunk: Uint8Array): void {
+    // The LaserCam can forward incomplete USB startup data before the first status probe.
+    if (this.settlingBridge) return;
+    let lines: string[];
     try {
-      for (const line of this.decoder.push(chunk)) {
-        const message = parseGrblLine(line);
-        this.messages.push(message);
-        this.transcript.push({ direction: "rx", text: line });
-        if (message.type === "status") {
-          this.state = message.status.state;
-          const point = message.status.workPosition ?? message.status.machinePosition;
-          if (point) this.position = { x: point[0], y: point[1] };
-        } else if (message.type === "alarm") {
-          this.state = "Alarm";
-          this.homed = false;
-          this.fault = "ALARM:" + message.code;
-        } else if (message.type === "welcome") {
-          this.state = "Unknown";
-          this.position = undefined;
-          this.homed = false;
-          if (!this.synchronizing && !this.stopping) {
-            this.connected = false;
-            this.fault = "Unexpected controller reset.";
-            this.wakeJobWaiters();
-          }
-        }
-        this.wake();
-      }
-    } catch {
-      this.connected = false;
-      this.homed = false;
-      this.state = "Unknown";
-      this.fault = "Invalid non-UTF-8 data received on the GRBL channel.";
-      this.wake();
-      this.wakeJobWaiters();
-      void this.transport.disconnect().catch(() => undefined);
+      lines = this.decoder.push(chunk);
+    } catch (error) {
+      this.invalidateConnection(error instanceof TypeError
+        ? "Invalid non-UTF-8 data received on the GRBL channel."
+        : "Invalid GRBL data received on the controller connection.");
+      return;
     }
+    for (const line of lines) {
+      const message = parseGrblLine(line);
+      this.messages.push(message);
+      this.transcript.push({ direction: "rx", text: line });
+      if (message.type === "status") {
+        this.state = message.status.state;
+        const point = message.status.workPosition ?? message.status.machinePosition;
+        if (point) this.position = { x: point[0], y: point[1] };
+      } else if (message.type === "alarm") {
+        this.state = "Alarm";
+        this.homed = false;
+        this.fault = "ALARM:" + message.code;
+      } else if (message.type === "welcome") {
+        this.state = "Unknown";
+        this.position = undefined;
+        this.homed = false;
+        if (!this.synchronizing && !this.stopping) {
+          this.invalidateConnection("Unexpected controller reset.");
+          return;
+        }
+      }
+      this.wake();
+    }
+  }
+
+  private invalidateConnection(detail: string): void {
+    this.connected = false;
+    this.homed = false;
+    this.state = "Unknown";
+    this.position = undefined;
+    this.fault = detail;
+    this.wake();
+    this.wakeJobWaiters();
+    // During connect, its failure path owns cleanup, including transports still opening.
+    if (!this.synchronizing) void this.disconnect().catch(() => undefined);
   }
   private wake(): void { for (const waiter of this.waiters) waiter(); }
   private wakeJobWaiters():void{for(const waiter of this.jobWaiters)waiter();this.jobWaiters.clear();}
   private async waitUntilJobRunnable():Promise<void>{while(this.connected&&this.job?.state==="held")await new Promise<void>(resolve=>this.jobWaiters.add(resolve));if(this.job?.state==="aborted"||!this.connected)throw new Error("Job aborted; reconnect and re-home required.");}
-  private async waitAfter(start: number, predicate: (message: GrblMessage) => boolean, timeoutMs: number, timeoutMessage = "Controller response timed out."): Promise<GrblMessage> { const deadline = Date.now() + timeoutMs; while (Date.now() < deadline) { const found = this.messages.slice(start).find(predicate); if (found) return found; if (!this.connected) throw new Error(this.fault ?? "Transport disconnected."); await new Promise<void>((resolve) => { const timer = setTimeout(() => { this.waiters.delete(done); resolve(); }, Math.max(1, Math.min(50, deadline - Date.now()))); const done = () => { clearTimeout(timer); this.waiters.delete(done); resolve(); }; this.waiters.add(done); }); } throw new Error(timeoutMessage); }
+  private async waitAfter(start: number, predicate: (message: GrblMessage) => boolean, timeoutMs: number, timeoutMessage = "Controller response timed out."): Promise<GrblMessage> { const deadline = Date.now() + timeoutMs; while (Date.now() < deadline) { if (!this.connected) throw new Error(this.fault ?? "Transport disconnected."); const found = this.messages.slice(start).find(predicate); if (found) return found; await new Promise<void>((resolve) => { const timer = setTimeout(() => { this.waiters.delete(done); resolve(); }, Math.max(1, Math.min(50, deadline - Date.now()))); const done = () => { clearTimeout(timer); this.waiters.delete(done); resolve(); }; this.waiters.add(done); }); } throw new Error(timeoutMessage); }
   private async sendLine(line: string, timeoutMs = 5_000): Promise<void> { assertEmissionFree([line]); const start = this.messages.length; this.transcript.push({ direction: "tx", text: line }); await this.transport.write(new TextEncoder().encode(`${line}\n`)); const response = await this.waitAfter(start, (message) => message.type === "ok" || message.type === "error" || message.type === "alarm" || message.type === "welcome", timeoutMs); if (response.type !== "ok") throw new Error(response.type === "error" ? `Controller error:${response.code}` : response.type === "alarm" ? `Controller ALARM:${response.code}` : "Controller reset unexpectedly."); }
   private async sendProjectLine(line:string,timeoutMs=5_000):Promise<void>{const start=this.messages.length;this.transcript.push({direction:"tx",text:line});await this.transport.write(new TextEncoder().encode(`${line}\n`));const response=await this.waitAfter(start,message=>message.type==="ok"||message.type==="error"||message.type==="alarm"||message.type==="welcome",timeoutMs);if(response.type!=="ok")throw new Error(response.type==="error"?`Controller error:${response.code}`:response.type==="alarm"?`Controller ALARM:${response.code}`:"Controller reset unexpectedly.");}
   private async queryStatus(timeoutMs = 3_000, timeoutMessage?: string) { const start = this.messages.length; this.transcript.push({ direction: "tx", text: "?" }); await this.transport.write(this.statusLineEnding ? Uint8Array.of(REALTIME.status, 0x0a) : Uint8Array.of(REALTIME.status)); const status = await this.waitAfter(start, (message) => message.type === "status", timeoutMs, timeoutMessage); if (this.statusLineEnding && status.type === "status" && status.status.state !== "Run" && status.status.state !== "Hold") await this.waitAfter(start, (message) => message.type === "ok", 250).catch(() => undefined); if (status.type !== "status") throw new Error("GRBL status unavailable."); return status.status; }

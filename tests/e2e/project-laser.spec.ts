@@ -11,7 +11,8 @@ test("loads an SVG, connects, frames the job and sends the configured project", 
     let snapshot: { connected: boolean; state: string; homed: boolean; transcript: unknown[]; fault?: string } = {
       connected: false, state: "Unknown", homed: false, transcript: []
     };
-    const calls: { action: string; power: number; count: number; home?: { x: number; y: number } }[] = [];
+    let reconnectBlocked = false;
+    const calls: { action: string; power: number; count: number; home?: { x: number; y: number } | null }[] = [];
     const cameraFrame = document.createElement("canvas");
     cameraFrame.width = 1280;
     cameraFrame.height = 960;
@@ -27,7 +28,11 @@ test("loads an SVG, connects, frames the job and sends the configured project", 
       setCameraStatus: (status: CameraPreviewUpdate["status"]) => {
         updateCamera?.(status === "offline" ? { status } : { status, dataUrl: cameraData });
       },
-      setLaserSnapshot: (change: Partial<typeof snapshot>) => { snapshot = { ...snapshot, ...change }; },
+      setLaserSnapshot: (change: Partial<typeof snapshot>) => {
+        snapshot = { ...snapshot, ...change };
+        reconnectBlocked = Boolean(change.fault);
+      },
+      allowLaserReconnect: () => { reconnectBlocked = false; },
       atomBurn: {
         rendererReady: () => undefined,
         getAppInfo: async () => ({ name: "ATOMburn", version: "0.55.0", platform: "Windows" }),
@@ -41,8 +46,8 @@ test("loads an SVG, connects, frames the job and sends the configured project", 
         listSystemFonts: async () => [],
         getMachineSnapshot: async () => snapshot,
         connectMachine: async () => {
-          if (snapshot.fault) throw new Error("Error invoking remote method 'machine:connect': Error: Keine GRBL-Statusantwort.");
-          return (snapshot = { ...snapshot, connected: true, state: "Idle" });
+          if (reconnectBlocked) throw new Error("Error invoking remote method 'machine:connect': Error: Keine GRBL-Statusantwort.");
+          return (snapshot = { ...snapshot, connected: true, state: "Idle", fault: undefined });
         },
         machineAction: async () => (snapshot = { ...snapshot, homed: true }),
         importDocument: async () => ({
@@ -53,8 +58,8 @@ test("loads an SVG, connects, frames the job and sends the configured project", 
             objects: [{ id: "outline", layerId: "art", type: "rectangle", name: "Motiv", transform: [1, 0, 0, 1, 70, 100], widthMm: 70, heightMm: 20, cornerRadiusMm: 0 }]
           }
         }),
-        executeProject: async (action: string, project: { objects: unknown[]; operations: { powerPercent: number }[] }, home?: { x: number; y: number }) => {
-          calls.push({ action, power: project.operations[0]!.powerPercent, count: project.objects.length, ...(home ? { home } : {}) });
+        executeProject: async (action: string, project: { objects: unknown[]; operations: { powerPercent: number }[] }, home?: { x: number; y: number } | null) => {
+          calls.push({ action, power: project.operations[0]!.powerPercent, count: project.objects.length, ...(home !== undefined ? { home } : {}) });
           return snapshot;
         }
       }
@@ -158,9 +163,12 @@ test("loads an SVG, connects, frames the job and sends the configured project", 
   const panel = page.getByRole("region", { name: "ATOMSTACK laser" });
   const start = panel.getByRole("button", { name: "Laser starten" });
   const frame = panel.getByRole("button", { name: "Rahmen", exact: true });
-  await expect(start).toBeDisabled();
+  const returnHome = panel.getByRole("checkbox", { name: "Nach jedem Laserauftrag zu Home fahren" });
+  await expect(returnHome).toBeInViewport();
+  await expect(returnHome).toBeChecked();
   await expect(start).toBeDisabled();
   await expect(frame).toBeEnabled();
+  await expect(start).not.toHaveCSS("background-color", "rgb(44, 28, 36)");
   await expect(start).toHaveAccessibleDescription(/Leistung/);
   await frame.click();
   await expect(panel.getByText("Rahmenfahrt abgeschlossen.")).toBeVisible();
@@ -173,25 +181,63 @@ test("loads an SVG, connects, frames the job and sends the configured project", 
   await expect(power).toHaveValue("23");
   await start.click();
   await expect(panel.getByText("Laserauftrag abgeschlossen.")).toBeVisible();
+  await start.click();
+  await expect(panel.getByText("Laserauftrag abgeschlossen.")).toBeVisible();
+  await returnHome.uncheck();
+  await start.click();
+  await expect(panel.getByText("Laserauftrag abgeschlossen.")).toBeVisible();
   expect(await page.evaluate(() => (window as Window & { laserCalls?: object[] }).laserCalls)).toEqual([
-    { action: "frame", power: 0, count: 1 }, { action: "start", power: 23, count: 1, home: { x: 1, y: 1 } }
+    { action: "frame", power: 0, count: 1 },
+    { action: "start", power: 23, count: 1, home: { x: 1, y: 1 } },
+    { action: "start", power: 23, count: 1, home: { x: 1, y: 1 } },
+    { action: "start", power: 23, count: 1, home: null }
   ]);
-  await page.evaluate(() => {
-    (window as Window & { setLaserSnapshot: (change: object) => void }).setLaserSnapshot({ connected: false, homed: false, state: "Unknown", fault: "TCP bridge disconnected." });
-  });
+  const resetFault = "Invalid non-UTF-8 data received on the GRBL channel.";
+  await page.evaluate(fault => {
+    (window as Window & { setLaserSnapshot: (change: object) => void }).setLaserSnapshot({ connected: false, homed: false, state: "Unknown", fault });
+  }, resetFault);
   await expect(start).toBeDisabled();
-  await expect(start).toHaveAccessibleDescription(/TCP bridge disconnected/);
-  await panel.getByRole("button", { name: "Laser verbinden" }).click();
+  await expect(frame).toBeDisabled();
+  await expect(start).toHaveCSS("background-color", "rgb(44, 28, 36)");
+  await expect(frame).toHaveCSS("background-color", "rgb(44, 28, 36)");
+  await expect(panel.getByText("Laserstörung", { exact: true })).toBeVisible();
+  await expect(panel.getByRole("alert")).toBeInViewport();
+  await expect(start).toHaveAccessibleDescription(/Invalid non-UTF-8/);
+  await expect(frame).toHaveAccessibleDescription(/Invalid non-UTF-8/);
+  await panel.getByRole("button", { name: "Laser neu verbinden" }).click();
   const connectionDialog = page.getByRole("dialog", { name: "Laserverbindung" });
-  await expect(connectionDialog.getByRole("alert")).toHaveText("TCP bridge disconnected.");
-  await connectionDialog.getByRole("button", { name: "Laser verbinden" }).click();
+  await expect(connectionDialog.getByRole("alert")).toHaveText(resetFault);
+  const reconnect = connectionDialog.getByRole("button", { name: "Laser neu verbinden" });
+  await reconnect.click();
   await expect(connectionDialog.getByRole("alert")).toHaveText("Keine GRBL-Statusantwort.");
-  await connectionDialog.getByRole("button", { name: "Schließen" }).click();
+  await page.evaluate(() => (window as Window & { allowLaserReconnect: () => void }).allowLaserReconnect());
+  await reconnect.click();
+  await expect(connectionDialog).toBeHidden();
+  await expect(start).toBeEnabled();
+  await expect(frame).toBeEnabled();
+  await expect(panel.getByRole("alert")).toHaveCount(0);
+  await expect(start).not.toHaveCSS("background-color", "rgb(44, 28, 36)");
+  await expect(frame).not.toHaveCSS("background-color", "rgb(44, 28, 36)");
+  await page.evaluate(() => {
+    (window as Window & { setLaserSnapshot: (change: object) => void }).setLaserSnapshot({ state: "Alarm", fault: "ALARM:2" });
+  });
+  await expect(panel.getByRole("alert")).toContainText("ALARM:2");
+  await expect(start).toBeDisabled();
+  await expect(frame).toBeDisabled();
+  await page.evaluate(() => {
+    (window as Window & { setLaserSnapshot: (change: object) => void }).setLaserSnapshot({ state: "Idle", fault: undefined });
+  });
+  await expect(start).toBeEnabled();
+  expect(await page.evaluate(() => (window as Window & { laserCalls?: object[] }).laserCalls?.length)).toBe(4);
+  await start.click();
+  await expect(panel.getByText("Laserauftrag abgeschlossen.")).toBeVisible();
   await page.getByRole("button", { name: "Layer 1 Ebene samt Objekten löschen", exact: true }).click();
   await expect(page.getByRole("textbox", { name: "Motiv Leistung" })).toHaveValue("23");
   await page.getByRole("button", { name: "Motiv Ebene samt Objekten löschen", exact: true }).click();
   await expect(page.getByRole("img", { name: "0 document objects" })).toBeVisible();
   await page.getByRole("button", { name: "Rückgängig", exact: true }).click();
   await expect(page.getByRole("img", { name: "1 document objects" })).toBeVisible();
+  await page.reload();
+  await expect(returnHome).not.toBeChecked();
   expect(pageErrors).toEqual([]);
 });
